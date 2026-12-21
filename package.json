@@ -1,0 +1,13 @@
+{
+  "name": "krikbuzz-live",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "apps/api"
+  ],
+  "scripts": {
+    "dev:api": "npm --workspace=apps/api run dev",
+    "start": "npm --workspace=apps/api run start",
+    "test:unit": "npm --workspace=apps/api run test:unit"
+  }
+}
