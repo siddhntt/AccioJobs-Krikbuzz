@@ -2,10 +2,12 @@ import { pool } from '../db/pool.js';
 import {
   calculateRequiredRunRate,
   calculateRunRate,
+  classifyRunsBucket,
   formatBallPillLabel,
   formatOvers,
   getOverAndBallSlot,
   isLegalDelivery,
+  scorePrediction,
 } from './cricketMath.js';
 import { getTeamRoster } from './rosters.js';
 
@@ -196,9 +198,36 @@ function deriveNextActors(prevBall, battingTeam, bowlingTeam, nextOver) {
   return { batsman: striker, nonStriker, bowler };
 }
 
+async function scoreOverPredictions(client, matchId, cycle, innings, over) {
+  const runsRes = await client.query(
+    `SELECT COALESCE(SUM(runs_batter + extras), 0) AS total
+     FROM balls
+     WHERE match_id = $1 AND cycle = $2 AND innings = $3 AND over_number = $4`,
+    [matchId, cycle, innings, over],
+  );
+  const runsInOver = Number(runsRes.rows[0]?.total ?? 0);
+  const actualBucket = classifyRunsBucket(runsInOver);
+
+  const pendingRes = await client.query(
+    `SELECT id, bucket FROM predictions
+     WHERE match_id = $1 AND cycle = $2 AND innings = $3 AND over_number = $4 AND status = 'pending'`,
+    [matchId, cycle, innings, over],
+  );
+
+  for (const pred of pendingRes.rows) {
+    const pts = scorePrediction(pred.bucket, actualBucket);
+    await client.query(
+      `UPDATE predictions SET points = $1, status = 'scored' WHERE id = $2`,
+      [pts, pred.id],
+    );
+  }
+
+  return runsInOver;
+}
+
 /**
  * Atomically persists a new delivery inside a PostgreSQL transaction, advances
- * scoreboard state, and handles innings/cycle transitions.
+ * scoreboard state, scores completed-over predictions, and handles innings/cycle transitions.
  */
 export async function recordDelivery(matchId, input) {
   const client = await pool.connect();
@@ -308,6 +337,18 @@ export async function recordDelivery(matchId, input) {
       ],
     );
 
+    let overScored = null;
+    if (slot.completesOver) {
+      const runsInOver = await scoreOverPredictions(
+        client,
+        matchId,
+        cycle,
+        innings,
+        slot.over,
+      );
+      overScored = { innings, over: slot.over, runsInOver };
+    }
+
     const maxBalls = match.overs_limit * 6;
     const inningsDone =
       nextLegalBalls >= maxBalls ||
@@ -315,6 +356,9 @@ export async function recordDelivery(matchId, input) {
       (innings === 2 && target !== null && nextTotalRuns >= target);
 
     if (inningsDone) {
+      if (!slot.completesOver) {
+        await scoreOverPredictions(client, matchId, cycle, innings, slot.over);
+      }
       if (innings === 1) {
         target = nextTotalRuns + 1;
         status = 'innings_break';
@@ -334,6 +378,7 @@ export async function recordDelivery(matchId, input) {
 
     return {
       ball: mapBallRow(insertedRes.rows[0]),
+      overScored,
       cycleReset,
       matchState: { status, innings, cycle, target },
     };
@@ -343,4 +388,37 @@ export async function recordDelivery(matchId, input) {
   } finally {
     client.release();
   }
+}
+
+export async function getLeaderboard(matchId) {
+  const matchRes = await pool.query('SELECT cycle FROM matches WHERE id = $1', [
+    matchId,
+  ]);
+  if (matchRes.rowCount === 0) return [];
+  const cycle = matchRes.rows[0].cycle;
+
+  const res = await pool.query(
+    `SELECT
+       u.id AS user_id,
+       u.name,
+       COALESCE(SUM(p.points), 0) AS points,
+       COUNT(p.id) AS predictions_count,
+       COUNT(p.id) FILTER (WHERE p.points = 10) AS exact_hits
+     FROM predictions p
+     JOIN users u ON u.id = p.user_id
+     WHERE p.match_id = $1 AND p.cycle = $2
+     GROUP BY u.id, u.name
+     ORDER BY points DESC, exact_hits DESC, predictions_count ASC, u.name ASC
+     LIMIT 50`,
+    [matchId, cycle],
+  );
+
+  return res.rows.map((r, idx) => ({
+    rank: idx + 1,
+    userId: r.user_id,
+    name: r.name,
+    points: Number(r.points),
+    predictionsCount: Number(r.predictions_count),
+    exactHits: Number(r.exact_hits),
+  }));
 }

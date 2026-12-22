@@ -66,6 +66,74 @@ export function getOverAndBallSlot(prevLegalBalls, isLegal) {
 }
 
 /**
+ * Maps total runs scored in an over to its prediction bucket.
+ */
+export function classifyRunsBucket(runsInOver) {
+  if (runsInOver <= 5) return '0-5';
+  if (runsInOver <= 10) return '6-10';
+  return '11+';
+}
+
+const BUCKET_INDEX = {
+  '0-5': 0,
+  '6-10': 1,
+  '11+': 2,
+};
+
+/**
+ * Scores a fan prediction against the actual over bucket:
+ * - 10 points for exact match
+ * - 3 points for the adjacent ("next one") bucket
+ * - 0 points otherwise
+ */
+export function scorePrediction(predicted, actual) {
+  const diff = Math.abs(BUCKET_INDEX[predicted] - BUCKET_INDEX[actual]);
+  if (diff === 0) return 10;
+  if (diff === 1) return 3;
+  return 0;
+}
+
+/**
+ * Checks whether predictions for (targetInnings, targetOver) are locked.
+ * An over locks as soon as its first delivery (legal or extra) is bowled.
+ */
+export function checkOverLock({
+  matchStatus,
+  currentInnings,
+  highestStartedOverInInnings,
+  oversLimit,
+  targetInnings,
+  targetOver,
+}) {
+  if (targetInnings !== 1 && targetInnings !== 2) {
+    return { locked: true, reason: 'Innings must be 1 or 2' };
+  }
+  if (targetOver < 1 || targetOver > oversLimit) {
+    return {
+      locked: true,
+      reason: `Over must be between 1 and ${oversLimit}`,
+    };
+  }
+  if (matchStatus === 'completed') {
+    return { locked: true, reason: 'Match cycle already completed' };
+  }
+  if (targetInnings < currentInnings) {
+    return { locked: true, reason: 'Innings already finished' };
+  }
+  if (
+    targetInnings === currentInnings &&
+    targetOver <= highestStartedOverInInnings
+  ) {
+    return {
+      locked: true,
+      reason: `Over ${targetOver} has already started`,
+    };
+  }
+
+  return { locked: false };
+}
+
+/**
  * Short display pill label for a delivery on the live scoreboard.
  */
 export function formatBallPillLabel(ball) {

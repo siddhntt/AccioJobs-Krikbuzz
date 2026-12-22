@@ -1,5 +1,6 @@
 import { env } from '../config/env.js';
-import { getMatchById, recordDelivery } from './matchService.js';
+import { publishMatchEvent } from './eventBus.js';
+import { getLeaderboard, getMatchById, recordDelivery } from './matchService.js';
 
 const WICKET_TYPES = ['caught', 'bowled', 'lbw', 'run out', 'stumped'];
 
@@ -49,11 +50,34 @@ export function generateRandomDelivery() {
 }
 
 /**
- * Persists a delivery to PostgreSQL and logs the ball summary.
+ * Persists a delivery and immediately publishes it over Redis Pub/Sub -> WebSockets (< 1s).
  */
 export async function emitMatchDelivery(matchId, input) {
   const delivery = input ?? generateRandomDelivery();
   const result = await recordDelivery(matchId, delivery);
+
+  await publishMatchEvent(matchId, {
+    type: 'ball',
+    ...result.ball,
+  });
+
+  if (result.cycleReset || result.matchState.status !== 'live') {
+    await publishMatchEvent(matchId, {
+      type: 'match_state',
+      matchId,
+      ...result.matchState,
+    });
+  }
+
+  if (result.overScored) {
+    const leaderboard = await getLeaderboard(matchId);
+    await publishMatchEvent(matchId, {
+      type: 'leaderboard',
+      matchId,
+      leaderboard,
+    });
+  }
+
   const b = result.ball;
   console.log(
     `[ball #${b.seq}] ${b.battingTeam} ${b.totalRuns}/${b.totalWickets} (${b.overs}) | ${b.bowler} to ${b.batsman}`,

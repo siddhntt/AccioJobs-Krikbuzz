@@ -14,6 +14,7 @@ const envSchema = z.object({
   DATABASE_URL: z
     .string()
     .default('postgres://krikbuzz:krikbuzz@localhost:5432/krikbuzz'),
+  REDIS_URL: z.string().default('redis://localhost:6379'),
   JWT_SECRET: z.string().min(8).default('dev-super-secret-change-me-in-production'),
   ADMIN_EMAIL: z.string().email().default('admin@krikbuzz.live'),
   ADMIN_PASSWORD: z.string().min(6).default('AdminPassword123!'),

@@ -1,8 +1,12 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
+import { pool } from '../db/pool.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
+import { checkOverLock } from '../services/cricketMath.js';
 import {
   getBallsSince,
+  getLeaderboard,
   getMatchById,
   getRecentCycleBalls,
   listMatches,
@@ -55,6 +59,136 @@ matchesRouter.get('/:id/balls', async (req, res, next) => {
 
     const balls = await getRecentCycleBalls(req.params.id, 60);
     res.json({ balls });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const predictionSchema = z.object({
+  innings: z.coerce.number().int().min(1).max(2),
+  over: z.coerce.number().int().min(1),
+  bucket: z.enum(['0-5', '6-10', '11+']),
+});
+
+matchesRouter.get('/:id/predictions/me', requireAuth, async (req, res, next) => {
+  try {
+    const match = await getMatchById(req.params.id);
+    if (!match) {
+      res.status(404).json({ error: 'Match not found' });
+      return;
+    }
+    const rows = await pool.query(
+      `SELECT id, match_id, user_id, cycle, innings, over_number, bucket, points, status, created_at
+       FROM predictions
+       WHERE match_id = $1 AND user_id = $2 AND cycle = $3
+       ORDER BY innings ASC, over_number ASC`,
+      [req.params.id, req.user.id, match.cycle],
+    );
+    res.json({
+      predictions: rows.rows.map((r) => ({
+        id: r.id,
+        matchId: r.match_id,
+        userId: r.user_id,
+        cycle: r.cycle,
+        innings: r.innings,
+        over: r.over_number,
+        bucket: r.bucket,
+        points: r.points,
+        status: r.status,
+        createdAt: r.created_at.toISOString(),
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+matchesRouter.post('/:id/predictions', requireAuth, async (req, res, next) => {
+  try {
+    const parsed = predictionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res
+        .status(400)
+        .json({ error: parsed.error.issues[0]?.message ?? 'Invalid prediction' });
+      return;
+    }
+
+    const match = await getMatchById(req.params.id);
+    if (!match) {
+      res.status(404).json({ error: 'Match not found' });
+      return;
+    }
+
+    const { innings, over, bucket } = parsed.data;
+
+    const maxOverRes = await pool.query(
+      `SELECT COALESCE(MAX(over_number), 0) AS max_over
+       FROM balls
+       WHERE match_id = $1 AND cycle = $2 AND innings = $3`,
+      [match.id, match.cycle, match.innings],
+    );
+    const highestStartedOver = Number(maxOverRes.rows[0]?.max_over ?? 0);
+
+    const lockCheck = checkOverLock({
+      matchStatus: match.status,
+      currentInnings: match.innings,
+      highestStartedOverInInnings: highestStartedOver,
+      oversLimit: match.oversLimit,
+      targetInnings: innings,
+      targetOver: over,
+    });
+
+    if (lockCheck.locked) {
+      res.status(409).json({ error: lockCheck.reason });
+      return;
+    }
+
+    try {
+      const id = crypto.randomUUID();
+      const inserted = await pool.query(
+        `INSERT INTO predictions (id, match_id, user_id, cycle, innings, over_number, bucket)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id, match_id, user_id, cycle, innings, over_number, bucket, points, status, created_at`,
+        [id, match.id, req.user.id, match.cycle, innings, over, bucket],
+      );
+      const r = inserted.rows[0];
+      res.status(201).json({
+        prediction: {
+          id: r.id,
+          matchId: r.match_id,
+          userId: r.user_id,
+          cycle: r.cycle,
+          innings: r.innings,
+          over: r.over_number,
+          bucket: r.bucket,
+          points: r.points,
+          status: r.status,
+          createdAt: r.created_at.toISOString(),
+        },
+      });
+    } catch (err) {
+      if (err.code === '23505') {
+        res.status(409).json({
+          error: `You already placed a prediction for innings ${innings}, over ${over}`,
+        });
+        return;
+      }
+      throw err;
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
+matchesRouter.get('/:id/leaderboard', async (req, res, next) => {
+  try {
+    const match = await getMatchById(req.params.id);
+    if (!match) {
+      res.status(404).json({ error: 'Match not found' });
+      return;
+    }
+    const leaderboard = await getLeaderboard(req.params.id);
+    res.json({ leaderboard });
   } catch (err) {
     next(err);
   }

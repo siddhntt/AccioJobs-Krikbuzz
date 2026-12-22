@@ -4,12 +4,14 @@ import { env } from './config/env.js';
 import { runMigrationsAndSeed } from './db/migrate.js';
 import { closeConnections } from './db/pool.js';
 import { startDemoSimulator, stopDemoSimulator } from './services/simulator.js';
+import { attachWebSocketHub } from './ws/hub.js';
 
 async function main() {
   await runMigrationsAndSeed();
 
   const app = createApp();
   const server = http.createServer(app);
+  attachWebSocketHub(server);
 
   server.listen(env.PORT, () => {
     console.log(`[api] listening on http://localhost:${env.PORT}`);

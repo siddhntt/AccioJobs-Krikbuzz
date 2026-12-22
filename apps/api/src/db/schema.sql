@@ -54,3 +54,20 @@ CREATE INDEX IF NOT EXISTS idx_balls_match_seq
 
 CREATE INDEX IF NOT EXISTS idx_balls_match_cycle_innings_over
   ON balls (match_id, cycle, innings, over_number);
+
+CREATE TABLE IF NOT EXISTS predictions (
+  id UUID PRIMARY KEY,
+  match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  cycle INTEGER NOT NULL,
+  innings INTEGER NOT NULL CHECK (innings IN (1, 2)),
+  over_number INTEGER NOT NULL,
+  bucket TEXT NOT NULL CHECK (bucket IN ('0-5', '6-10', '11+')),
+  points INTEGER,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'scored')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (match_id, user_id, cycle, innings, over_number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_predictions_lookup
+  ON predictions (match_id, cycle, innings, over_number, status);
