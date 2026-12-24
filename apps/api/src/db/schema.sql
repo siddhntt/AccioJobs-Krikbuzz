@@ -18,8 +18,13 @@ CREATE TABLE IF NOT EXISTS matches (
   cycle INTEGER NOT NULL DEFAULT 1,
   target INTEGER,
   last_seq INTEGER NOT NULL DEFAULT 0,
+  innings1_summary JSONB,
+  innings2_summary JSONB,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS innings1_summary JSONB;
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS innings2_summary JSONB;
 
 CREATE TABLE IF NOT EXISTS balls (
   id SERIAL PRIMARY KEY,
@@ -71,3 +76,15 @@ CREATE TABLE IF NOT EXISTS predictions (
 
 CREATE INDEX IF NOT EXISTS idx_predictions_lookup
   ON predictions (match_id, cycle, innings, over_number, status);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id UUID PRIMARY KEY,
+  match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_name TEXT NOT NULL,
+  text TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_match_created
+  ON chat_messages (match_id, created_at DESC);

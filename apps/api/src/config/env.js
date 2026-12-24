@@ -25,6 +25,12 @@ const envSchema = z.object({
     .transform((v) => v !== 'false'),
   DEMO_OVERS: z.coerce.number().int().min(2).max(20).default(5),
   DEMO_BALL_INTERVAL_MS: z.coerce.number().int().min(500).max(3000).default(2500),
+  LLM_PROVIDER: z.enum(['gemini', 'groq', 'none']).default('gemini'),
+  GEMINI_API_KEY: z.string().optional().default(''),
+  GEMINI_MODEL: z.string().default('gemini-2.5-flash-lite'),
+  GROQ_API_KEY: z.string().optional().default(''),
+  GROQ_MODEL: z.string().default('llama-3.1-8b-instant'),
+  LLM_TIMEOUT_MS: z.coerce.number().int().min(500).max(15000).default(4000),
 });
 
 export const env = envSchema.parse(process.env);

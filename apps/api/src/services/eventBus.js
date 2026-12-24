@@ -1,4 +1,4 @@
-import { redisPub, redisSub } from '../db/pool.js';
+import { redisCmd, redisPub, redisSub } from '../db/pool.js';
 
 const localListeners = new Map();
 const subscribedChannels = new Set();
@@ -59,4 +59,25 @@ export async function subscribeMatchEvents(matchId, listener) {
  */
 export async function publishMatchEvent(matchId, event) {
   await redisPub.publish(channelFor(matchId), JSON.stringify(event));
+}
+
+/**
+ * Marks a match as having an active viewer for 60s so background simulator
+ * LLM commentary only runs when fans are actually watching (protects free-tier RPM/RPD).
+ */
+export async function touchActiveViewer(matchId) {
+  try {
+    await redisCmd.set(`match:${matchId}:active_viewer`, '1', 'EX', 60);
+  } catch {
+    // Non-critical optimization
+  }
+}
+
+export async function hasActiveViewer(matchId) {
+  try {
+    const val = await redisCmd.exists(`match:${matchId}:active_viewer`);
+    return val === 1;
+  } catch {
+    return false;
+  }
 }

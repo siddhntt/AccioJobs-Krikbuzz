@@ -1,6 +1,17 @@
 import { env } from '../config/env.js';
-import { publishMatchEvent } from './eventBus.js';
-import { getLeaderboard, getMatchById, recordDelivery } from './matchService.js';
+import { hasActiveViewer, publishMatchEvent } from './eventBus.js';
+import {
+  fallbackBallCommentary,
+  generateBallCommentary,
+  generateInningsSummary,
+} from './llmService.js';
+import {
+  getLeaderboard,
+  getMatchById,
+  recordDelivery,
+  saveInningsSummary,
+  updateBallCommentary,
+} from './matchService.js';
 
 const WICKET_TYPES = ['caught', 'bowled', 'lbw', 'run out', 'stumped'];
 
@@ -50,9 +61,10 @@ export function generateRandomDelivery() {
 }
 
 /**
- * Persists a delivery and immediately publishes it over Redis Pub/Sub -> WebSockets (< 1s).
+ * Persists a delivery, publishes it immediately over Redis/WebSockets (< 1s),
+ * and generates AI commentary & innings summaries asynchronously (never blocking the ball).
  */
-export async function emitMatchDelivery(matchId, input) {
+export async function emitMatchDelivery(matchId, input, options = {}) {
   const delivery = input ?? generateRandomDelivery();
   const result = await recordDelivery(matchId, delivery);
 
@@ -76,6 +88,47 @@ export async function emitMatchDelivery(matchId, input) {
       matchId,
       leaderboard,
     });
+  }
+
+  // G2: 3-highlight AI innings summary when an innings ends
+  if (result.inningsEnded) {
+    const { innings, cycle } = result.inningsEnded;
+    void (async () => {
+      try {
+        const highlights = await generateInningsSummary(matchId, cycle, innings);
+        await saveInningsSummary(matchId, innings, highlights);
+        await publishMatchEvent(matchId, {
+          type: 'summary',
+          matchId,
+          innings,
+          highlights,
+        });
+      } catch (err) {
+        console.error('[simulator] failed to generate innings summary:', err);
+      }
+    })();
+  }
+
+  // M6a: Non-blocking AI commentary (gated behind active viewers to save free-tier quota)
+  if (!result.ball.commentary) {
+    void (async () => {
+      try {
+        const active =
+          options.isManualSimulate || (await hasActiveViewer(matchId));
+        const commentary = active
+          ? await generateBallCommentary(result.ball)
+          : fallbackBallCommentary(result.ball);
+        await updateBallCommentary(matchId, result.ball.seq, commentary);
+        await publishMatchEvent(matchId, {
+          type: 'commentary',
+          matchId,
+          seq: result.ball.seq,
+          commentary,
+        });
+      } catch (err) {
+        console.error('[simulator] commentary failed:', err);
+      }
+    })();
   }
 
   const b = result.ball;

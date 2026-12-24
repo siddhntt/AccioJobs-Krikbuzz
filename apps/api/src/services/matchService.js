@@ -107,6 +107,8 @@ export async function listMatches() {
       target: m.target,
       lastSeq: m.last_seq,
       scoreboard: await buildScoreboard(m),
+      innings1Summary: m.innings1_summary,
+      innings2Summary: m.innings2_summary,
     })),
   );
 }
@@ -127,6 +129,8 @@ export async function getMatchById(matchId) {
     target: m.target,
     lastSeq: m.last_seq,
     scoreboard: await buildScoreboard(m),
+    innings1Summary: m.innings1_summary,
+    innings2Summary: m.innings2_summary,
   };
 }
 
@@ -190,7 +194,6 @@ function deriveNextActors(prevBall, battingTeam, bowlingTeam, nextOver) {
     [striker, nonStriker] = [nonStriker, striker];
   }
 
-  // Rotate strike at the start of a new over
   if (prevBall.is_legal && prevBall.legal_balls % 6 === 0) {
     [striker, nonStriker] = [nonStriker, striker];
   }
@@ -253,12 +256,15 @@ export async function recordDelivery(matchId, input) {
       innings = 2;
       status = 'live';
     } else if (status === 'completed') {
-      // Loop forever by starting a fresh match cycle while keeping seq monotonically increasing
       cycle += 1;
       innings = 1;
       status = 'live';
       target = null;
       cycleReset = true;
+      await client.query(
+        `UPDATE matches SET innings1_summary = NULL, innings2_summary = NULL WHERE id = $1`,
+        [matchId],
+      );
     }
 
     const prevBallRes = await client.query(
@@ -355,10 +361,12 @@ export async function recordDelivery(matchId, input) {
       nextTotalWickets >= 10 ||
       (innings === 2 && target !== null && nextTotalRuns >= target);
 
+    let inningsEnded = null;
     if (inningsDone) {
       if (!slot.completesOver) {
         await scoreOverPredictions(client, matchId, cycle, innings, slot.over);
       }
+      inningsEnded = { innings, cycle };
       if (innings === 1) {
         target = nextTotalRuns + 1;
         status = 'innings_break';
@@ -379,6 +387,7 @@ export async function recordDelivery(matchId, input) {
     return {
       ball: mapBallRow(insertedRes.rows[0]),
       overScored,
+      inningsEnded,
       cycleReset,
       matchState: { status, innings, cycle, target },
     };
@@ -388,6 +397,21 @@ export async function recordDelivery(matchId, input) {
   } finally {
     client.release();
   }
+}
+
+export async function updateBallCommentary(matchId, seq, commentary) {
+  await pool.query(
+    `UPDATE balls SET commentary = $1 WHERE match_id = $2 AND seq = $3`,
+    [commentary, matchId, seq],
+  );
+}
+
+export async function saveInningsSummary(matchId, innings, highlights) {
+  const column = innings === 1 ? 'innings1_summary' : 'innings2_summary';
+  await pool.query(
+    `UPDATE matches SET ${column} = $1::jsonb WHERE id = $2`,
+    [JSON.stringify(highlights), matchId],
+  );
 }
 
 export async function getLeaderboard(matchId) {

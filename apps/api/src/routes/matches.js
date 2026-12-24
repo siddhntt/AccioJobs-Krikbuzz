@@ -4,6 +4,9 @@ import { z } from 'zod';
 import { pool } from '../db/pool.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { checkOverLock } from '../services/cricketMath.js';
+import { getRecentChatMessages, postChatMessage } from '../services/chatService.js';
+import { touchActiveViewer } from '../services/eventBus.js';
+import { answerMatchQuestion } from '../services/llmService.js';
 import {
   getBallsSince,
   getLeaderboard,
@@ -31,6 +34,7 @@ matchesRouter.get('/:id', async (req, res, next) => {
       res.status(404).json({ error: 'Match not found' });
       return;
     }
+    await touchActiveViewer(req.params.id);
     res.json({ match });
   } catch (err) {
     next(err);
@@ -45,6 +49,7 @@ matchesRouter.get('/:id/balls', async (req, res, next) => {
       return;
     }
 
+    await touchActiveViewer(req.params.id);
     const sinceRaw = req.query.since;
     if (sinceRaw !== undefined && sinceRaw !== '') {
       const since = Number(sinceRaw);
@@ -194,6 +199,82 @@ matchesRouter.get('/:id/leaderboard', async (req, res, next) => {
   }
 });
 
+matchesRouter.get('/:id/chat', async (req, res, next) => {
+  try {
+    const match = await getMatchById(req.params.id);
+    if (!match) {
+      res.status(404).json({ error: 'Match not found' });
+      return;
+    }
+    const messages = await getRecentChatMessages(req.params.id, 50);
+    res.json({ messages });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const chatSchema = z.object({
+  text: z.string().trim().min(1, 'Message cannot be empty').max(300),
+});
+
+matchesRouter.post('/:id/chat', requireAuth, async (req, res, next) => {
+  try {
+    const parsed = chatSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res
+        .status(400)
+        .json({ error: parsed.error.issues[0]?.message ?? 'Invalid message' });
+      return;
+    }
+
+    const match = await getMatchById(req.params.id);
+    if (!match) {
+      res.status(404).json({ error: 'Match not found' });
+      return;
+    }
+
+    const message = await postChatMessage({
+      matchId: req.params.id,
+      user: req.user,
+      text: parsed.data.text,
+    });
+    res.status(201).json({ message });
+  } catch (err) {
+    if (err.status === 429 || err.status === 422) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    next(err);
+  }
+});
+
+const askSchema = z.object({
+  question: z.string().trim().min(2, 'Question is too short').max(300),
+});
+
+matchesRouter.post('/:id/ask', async (req, res, next) => {
+  try {
+    const parsed = askSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res
+        .status(400)
+        .json({ error: parsed.error.issues[0]?.message ?? 'Invalid question' });
+      return;
+    }
+
+    const match = await getMatchById(req.params.id);
+    if (!match) {
+      res.status(404).json({ error: 'Match not found' });
+      return;
+    }
+
+    const answer = await answerMatchQuestion(req.params.id, parsed.data.question);
+    res.json({ answer });
+  } catch (err) {
+    next(err);
+  }
+});
+
 const simulateSchema = z
   .object({
     runsBatter: z.coerce.number().int().min(0).max(6).optional(),
@@ -226,7 +307,9 @@ matchesRouter.post(
         return;
       }
 
-      const result = await emitMatchDelivery(req.params.id, parsed.data);
+      const result = await emitMatchDelivery(req.params.id, parsed.data, {
+        isManualSimulate: true,
+      });
       res.status(201).json({
         ball: result.ball,
         matchState: result.matchState,

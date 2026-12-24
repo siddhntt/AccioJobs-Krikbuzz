@@ -1,16 +1,9 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import { getBallsSince } from '../services/matchService.js';
-import { subscribeMatchEvents } from '../services/eventBus.js';
+import { subscribeMatchEvents, touchActiveViewer } from '../services/eventBus.js';
 
 /**
  * Attaches the native WebSocket hub at /ws?matchId=<id>&since=<seq>.
- *
- * Race-free reconnect replay algorithm:
- * 1. Subscribe to Redis Pub/Sub FIRST and buffer live events during replay.
- * 2. Query PostgreSQL for all balls with seq > since ORDER BY seq ASC.
- * 3. Send replayed balls while tracking lastSentSeq.
- * 4. Drain buffered live events, skipping any ball with seq <= lastSentSeq (dedup).
- * 5. Switch socket to direct live forwarding.
  */
 export function attachWebSocketHub(server) {
   const wss = new WebSocketServer({ server, path: '/ws' });
@@ -74,12 +67,16 @@ export function attachWebSocketHub(server) {
     };
 
     let unsubscribe = () => {};
+    let viewerRefresh = null;
 
     try {
-      // Step 1: Subscribe to live Pub/Sub BEFORE querying DB so zero balls are lost
       unsubscribe = await subscribeMatchEvents(matchId, handleLiveEvent);
+      await touchActiveViewer(matchId);
 
-      // Step 2 & 3: Replay missed balls from Postgres in exact seq order
+      viewerRefresh = setInterval(() => {
+        void touchActiveViewer(matchId);
+      }, 30_000);
+
       if (sinceSeq !== null) {
         const missed = await getBallsSince(matchId, sinceSeq);
         for (const ball of missed) {
@@ -90,7 +87,6 @@ export function attachWebSocketHub(server) {
         }
       }
 
-      // Step 4 & 5: Drain buffer deduplicated by seq, then enable direct live forwarding
       while (liveBuffer.length > 0) {
         const event = liveBuffer.shift();
         if (event.type === 'ball') {
@@ -103,12 +99,14 @@ export function attachWebSocketHub(server) {
     } catch (err) {
       console.error('[ws] connection setup error:', err);
       unsubscribe();
+      if (viewerRefresh) clearInterval(viewerRefresh);
       ws.close(1011, 'Server error during stream setup');
       return;
     }
 
     ws.on('close', () => {
       unsubscribe();
+      if (viewerRefresh) clearInterval(viewerRefresh);
     });
   });
 
