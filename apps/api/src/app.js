@@ -9,7 +9,7 @@ import { authRouter } from './routes/auth.js';
 import { matchesRouter } from './routes/matches.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const webDistDir = path.resolve(__dirname, '../../../web/dist');
+const webDistDir = path.resolve(__dirname, '../../web/dist');
 
 export function createApp() {
   const app = express();
@@ -29,15 +29,20 @@ export function createApp() {
   app.use('/api/auth', authRouter);
   app.use('/api/matches', matchesRouter);
 
-  if (env.SERVE_STATIC && fs.existsSync(path.join(webDistDir, 'index.html'))) {
-    app.use(express.static(webDistDir));
-    app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api') || req.path.startsWith('/ws')) {
-        next();
-        return;
-      }
-      res.sendFile(path.join(webDistDir, 'index.html'));
-    });
+  if (env.SERVE_STATIC) {
+    const indexHtml = path.join(webDistDir, 'index.html');
+    if (fs.existsSync(indexHtml)) {
+      app.use(express.static(webDistDir));
+      app.get('*', (req, res, next) => {
+        if (req.path.startsWith('/api') || req.path.startsWith('/ws')) {
+          next();
+          return;
+        }
+        res.sendFile(indexHtml);
+      });
+    } else {
+      console.warn(`[api] SERVE_STATIC=true but ${indexHtml} was not found`);
+    }
   }
 
   app.use((err, _req, res, _next) => {
