@@ -4,17 +4,19 @@ import { calculateRunRate, formatOvers } from './cricketMath.js';
 
 const COMMENTARY_GEMINI_MODELS = [
   'gemini-3.1-flash-lite',
+  'gemini-3-flash-preview',
   'gemini-3.1-flash-lite-preview',
-  'gemini-3.5-flash-lite',
   'gemini-3.5-flash',
 ];
 
 const GENERAL_GEMINI_MODELS = [
   'gemini-3.1-flash-lite',
+  'gemini-3-flash-preview',
   'gemini-3.1-flash-lite-preview',
   'gemini-3.5-flash',
-  'gemini-3.5-flash-lite',
 ];
+
+let commentaryTurn = 0;
 
 const ASK_GROQ_MODELS = ['openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
 
@@ -118,6 +120,15 @@ async function requestGemini(model, systemPrompt, userPrompt, temperature, signa
   )}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
 
   const isGemma = /^gemma/i.test(cleanModel);
+  const disableThinking = /^gemini-(?:2\.5|3(?:\.[5678])?)-flash(?:-preview)?$/i.test(
+    cleanModel,
+  );
+  const generationConfig = {
+    temperature,
+    maxOutputTokens: disableThinking ? 256 : 1024,
+    ...(disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+  };
+
   const body = isGemma
     ? {
         contents: [
@@ -126,18 +137,12 @@ async function requestGemini(model, systemPrompt, userPrompt, temperature, signa
             parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }],
           },
         ],
-        generationConfig: {
-          temperature,
-          maxOutputTokens: 1024,
-        },
+        generationConfig,
       }
     : {
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-        generationConfig: {
-          temperature,
-          maxOutputTokens: 1024,
-        },
+        generationConfig,
       };
 
   return fetch(url, {
@@ -185,7 +190,7 @@ async function tryGeminiModels(
     .slice(0, 4);
 
   const perAttemptMs = env.GROQ_API_KEY
-    ? Math.min(env.LLM_TIMEOUT_MS, 4000)
+    ? Math.min(env.LLM_TIMEOUT_MS, 6000)
     : env.LLM_TIMEOUT_MS;
 
   const tryList = async (models) => {
@@ -259,7 +264,7 @@ async function tryGeminiModels(
     }
   }
 
-  providerCooldownUntil.set('gemini', Date.now() + 12_000);
+  providerCooldownUntil.set('gemini', Date.now() + 4_000);
   return null;
 }
 
@@ -439,13 +444,23 @@ export async function generateBallCommentary(ball) {
   const systemPrompt =
     'You are a crisp English cricket commentator. Write ONE energetic sentence (max 22 words) describing ONLY the provided JSON ball event (note: "over" is overs bowled like 2.5 overs, not innings). Never invent players, speeds, shot locations, or numbers not in the JSON.';
 
+  const geminiOrder =
+    commentaryTurn++ % 2 === 0
+      ? COMMENTARY_GEMINI_MODELS
+      : [
+          'gemini-3-flash-preview',
+          'gemini-3.1-flash-lite',
+          'gemini-3.1-flash-lite-preview',
+          'gemini-3.5-flash',
+        ];
+
   const aiLine = await generateTextWithFallback(
     systemPrompt,
     JSON.stringify(ballFact),
     0.3,
     {
       providerOrder: ['gemini', 'groq'],
-      geminiModels: COMMENTARY_GEMINI_MODELS,
+      geminiModels: geminiOrder,
       groqModels: COMMENTARY_GROQ_MODELS,
     },
   );

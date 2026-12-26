@@ -1,8 +1,5 @@
 import { WebSocketServer, WebSocket } from 'ws';
-import {
-  getBallsSince,
-  getRecentCycleBalls,
-} from '../services/matchService.js';
+import { getBallsSince } from '../services/matchService.js';
 import { subscribeMatchEvents, touchActiveViewer } from '../services/eventBus.js';
 
 /**
@@ -81,10 +78,7 @@ export function attachWebSocketHub(server) {
       }, 10_000);
 
       if (sinceSeq !== null) {
-        const missed =
-          sinceSeq === 0
-            ? await getRecentCycleBalls(matchId, 200)
-            : await getBallsSince(matchId, sinceSeq);
+        const missed = await getBallsSince(matchId, sinceSeq);
         for (const ball of missed) {
           if (ws.readyState !== WebSocket.OPEN) break;
           if (ball.seq <= lastSentSeq) continue;
