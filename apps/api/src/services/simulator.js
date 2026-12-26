@@ -60,7 +60,16 @@ export function generateRandomDelivery() {
   return { runsBatter: 6, extraType: 'none', extras: 0, isWicket: false };
 }
 
-let commentaryInFlight = false;
+let commentaryInFlightCount = 0;
+
+function isHighlightBall(ball) {
+  return (
+    ball.isWicket ||
+    ball.runsBatter === 4 ||
+    ball.runsBatter === 6 ||
+    (ball.isLegal && ball.legalBalls % 6 === 0)
+  );
+}
 
 /**
  * Persists a delivery, publishes it immediately over Redis/WebSockets (< 1s),
@@ -115,9 +124,14 @@ export async function emitMatchDelivery(matchId, input, options = {}) {
     })();
   }
 
-  // M6a: Non-blocking AI commentary (serialized so overlapping fetches never saturate event loop)
-  if (result.needsAiCommentary && !commentaryInFlight) {
-    commentaryInFlight = true;
+  // M6a: Non-blocking AI commentary (up to 2 concurrent, prioritizing key events when busy)
+  const canRunCommentary =
+    options.isManualSimulate ||
+    commentaryInFlightCount < 2 ||
+    (commentaryInFlightCount < 3 && isHighlightBall(result.ball));
+
+  if (result.needsAiCommentary && canRunCommentary) {
+    commentaryInFlightCount += 1;
     void (async () => {
       try {
         const active =
@@ -137,7 +151,7 @@ export async function emitMatchDelivery(matchId, input, options = {}) {
       } catch (err) {
         console.error('[simulator] commentary failed:', err);
       } finally {
-        commentaryInFlight = false;
+        commentaryInFlightCount = Math.max(0, commentaryInFlightCount - 1);
       }
     })();
   }

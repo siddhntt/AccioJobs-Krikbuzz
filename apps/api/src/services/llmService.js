@@ -186,9 +186,7 @@ async function tryGeminiModels(
     .filter((m) => isModelUsable('gemini', m))
     .slice(0, 4);
 
-  const perAttemptMs = env.GROQ_API_KEY
-    ? Math.min(env.LLM_TIMEOUT_MS, 4800)
-    : env.LLM_TIMEOUT_MS;
+  const perAttemptMs = Math.max(env.LLM_TIMEOUT_MS, 9000);
 
   const tryList = async (models) => {
     for (const model of models) {
@@ -442,19 +440,17 @@ export async function generateBallCommentary(ball) {
   const systemPrompt =
     'You are a crisp English cricket commentator. Write ONE energetic sentence (max 22 words) describing ONLY the provided JSON ball event (note: "over" is overs bowled like 2.5 overs, not innings). Never invent players, speeds, shot locations, or numbers not in the JSON.';
 
-  const slot = commentaryTurn++ % 3;
   const geminiOrder =
-    slot === 1
-      ? ['gemini-3-flash-preview', 'gemini-3.1-flash-lite']
-      : COMMENTARY_GEMINI_MODELS;
-  const providerOrder = slot === 2 ? ['groq', 'gemini'] : ['gemini', 'groq'];
+    commentaryTurn++ % 2 === 0
+      ? COMMENTARY_GEMINI_MODELS
+      : ['gemini-3-flash-preview', 'gemini-3.1-flash-lite'];
 
   const aiLine = await generateTextWithFallback(
     systemPrompt,
     JSON.stringify(ballFact),
     0.3,
     {
-      providerOrder,
+      providerOrder: ['gemini', 'groq'],
       geminiModels: geminiOrder,
       groqModels: COMMENTARY_GROQ_MODELS,
     },

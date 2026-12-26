@@ -12,7 +12,7 @@ services:
       - key: ENABLE_SIMULATOR
         value: "true"
       - key: DEMO_BALL_INTERVAL_MS
-        value: "2800"
+        value: "2900"
       - key: JWT_SECRET
         generateValue: true
       - key: ADMIN_EMAIL
