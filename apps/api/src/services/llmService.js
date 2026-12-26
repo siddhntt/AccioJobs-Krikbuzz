@@ -2,15 +2,21 @@ import { env } from '../config/env.js';
 import { pool } from '../db/pool.js';
 import { calculateRunRate, formatOvers } from './cricketMath.js';
 
-const DEFAULT_GEMINI_MODELS = [
+const COMMENTARY_GEMINI_MODELS = [
+  'gemini-3.1-flash-lite',
+  'gemini-3.1-flash-lite-preview',
   'gemini-3.5-flash-lite',
   'gemini-3.5-flash',
 ];
 
-const DEFAULT_GROQ_MODELS = [
-  'openai/gpt-oss-20b',
-  'qwen/qwen3.8-27b',
+const GENERAL_GEMINI_MODELS = [
+  'gemini-3.1-flash-lite',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
 ];
+
+const ASK_GROQ_MODELS = ['openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
 
 const MODERATION_GROQ_MODELS = [
   'openai/gpt-oss-safeguard-20b',
@@ -23,7 +29,10 @@ const COMMENTARY_GROQ_MODELS = [
   'openai/gpt-oss-20b',
 ];
 
-const disabledModels = new Set(['gemini-2.5-flash-lite', 'llama-3.1-8b-instant']);
+const disabledModels = new Set([
+  'gemini-2.5-flash-lite',
+  'llama-3.1-8b-instant',
+]);
 const modelCooldownUntil = new Map();
 const providerCooldownUntil = new Map();
 let discoveredGemini = [];
@@ -65,7 +74,7 @@ async function discoverGeminiModels(apiKey) {
         (m) =>
           Array.isArray(m.supportedGenerationMethods) &&
           m.supportedGenerationMethods.includes('generateContent') &&
-          /gemini|gemma/i.test(m.name) &&
+          /gemini/i.test(m.name) &&
           !/tts|image|transcribe|computer-use|robotics|2\.5-flash-lite/i.test(
             m.name,
           ),
@@ -90,7 +99,7 @@ async function discoverGroqModels(apiKey) {
       .filter(
         (m) =>
           m.id &&
-          !/whisper|guard|tts|audio|orpheus|safeguard|prompt-guard|llama-3\.1-8b-instant/i.test(
+          !/whisper|guard|tts|audio|orpheus|prompt-guard|llama-3\.1-8b-instant/i.test(
             m.id,
           ),
       )
@@ -159,18 +168,24 @@ async function requestGroq(model, systemPrompt, userPrompt, temperature, signal)
   });
 }
 
-async function tryGeminiModels(systemPrompt, userPrompt, temperature) {
+async function tryGeminiModels(
+  systemPrompt,
+  userPrompt,
+  temperature,
+  preferredModels = GENERAL_GEMINI_MODELS,
+) {
   if (isProviderCooling('gemini')) return null;
 
   const baseCandidates = uniqueNonEmpty([
+    ...preferredModels,
     env.GEMINI_MODEL,
-    ...DEFAULT_GEMINI_MODELS,
+    ...GENERAL_GEMINI_MODELS,
   ])
     .filter((m) => isModelUsable('gemini', m))
-    .slice(0, 2);
+    .slice(0, 4);
 
   const perAttemptMs = env.GROQ_API_KEY
-    ? Math.min(env.LLM_TIMEOUT_MS, 3500)
+    ? Math.min(env.LLM_TIMEOUT_MS, 4000)
     : env.LLM_TIMEOUT_MS;
 
   const tryList = async (models) => {
@@ -189,27 +204,39 @@ async function tryGeminiModels(systemPrompt, userPrompt, temperature) {
         if (res.status === 404 || res.status === 400) {
           disabledModels.add(`gemini:${model}`);
           const errText = await res.text().catch(() => '');
-          console.warn(`[llm:gemini] model ${model} disabled (${res.status}): ${errText.slice(0, 100)}`);
+          console.warn(
+            `[llm:gemini] model ${model} disabled (${res.status}): ${errText.slice(0, 100)}`,
+          );
           continue;
         }
         if (res.status === 429 || res.status >= 500) {
           const retryHeader = Number(res.headers.get('retry-after'));
-          const waitSec = Number.isFinite(retryHeader) && retryHeader > 0 ? Math.min(retryHeader, 300) : 30;
+          const waitSec =
+            Number.isFinite(retryHeader) && retryHeader > 0
+              ? Math.min(retryHeader, 60)
+              : 15;
           modelCooldownUntil.set(`gemini:${model}`, Date.now() + waitSec * 1000);
-          console.warn(`[llm:gemini] model ${model} HTTP ${res.status}, cooling down ${waitSec}s`);
+          console.warn(
+            `[llm:gemini] model ${model} HTTP ${res.status}, cooling down ${waitSec}s`,
+          );
           continue;
         }
         if (!res.ok) {
           const errText = await res.text().catch(() => '');
-          console.warn(`[llm:gemini] model ${model} HTTP ${res.status}: ${errText.slice(0, 100)}`);
+          console.warn(
+            `[llm:gemini] model ${model} HTTP ${res.status}: ${errText.slice(0, 100)}`,
+          );
           continue;
         }
         const data = await res.json();
         const parts = data?.candidates?.[0]?.content?.parts || [];
-        const text = parts.map((p) => p.text || '').join('').trim();
+        const text = parts
+          .map((p) => p.text || '')
+          .join('')
+          .trim();
         if (text) return text;
       } catch (err) {
-        modelCooldownUntil.set(`gemini:${model}`, Date.now() + 20_000);
+        modelCooldownUntil.set(`gemini:${model}`, Date.now() + 15_000);
         console.warn(`[llm:gemini] model ${model} error: ${err.message}`);
       } finally {
         clearTimeout(timer);
@@ -225,14 +252,14 @@ async function tryGeminiModels(systemPrompt, userPrompt, temperature) {
     const discovered = await discoverGeminiModels(env.GEMINI_API_KEY);
     const extra = uniqueNonEmpty(discovered)
       .filter((m) => isModelUsable('gemini', m))
-      .slice(0, 1);
+      .slice(0, 2);
     if (extra.length > 0) {
       const hit = await tryList(extra);
       if (hit) return hit;
     }
   }
 
-  providerCooldownUntil.set('gemini', Date.now() + 60_000);
+  providerCooldownUntil.set('gemini', Date.now() + 12_000);
   return null;
 }
 
@@ -240,17 +267,17 @@ async function tryGroqModels(
   systemPrompt,
   userPrompt,
   temperature,
-  preferredModels = DEFAULT_GROQ_MODELS,
+  preferredModels = ASK_GROQ_MODELS,
 ) {
   if (isProviderCooling('groq')) return null;
 
   const baseCandidates = uniqueNonEmpty([
     ...preferredModels,
     env.GROQ_MODEL,
-    ...DEFAULT_GROQ_MODELS,
+    ...ASK_GROQ_MODELS,
   ])
     .filter((m) => isModelUsable('groq', m))
-    .slice(0, 2);
+    .slice(0, 3);
 
   const tryList = async (models) => {
     for (const model of models) {
@@ -268,26 +295,35 @@ async function tryGroqModels(
         if (res.status === 404 || res.status === 400) {
           disabledModels.add(`groq:${model}`);
           const errText = await res.text().catch(() => '');
-          console.warn(`[llm:groq] model ${model} disabled (${res.status}): ${errText.slice(0, 100)}`);
+          console.warn(
+            `[llm:groq] model ${model} disabled (${res.status}): ${errText.slice(0, 100)}`,
+          );
           continue;
         }
         if (res.status === 429 || res.status >= 500) {
           const retryHeader = Number(res.headers.get('retry-after'));
-          const waitSec = Number.isFinite(retryHeader) && retryHeader > 0 ? Math.min(retryHeader, 300) : 20;
+          const waitSec =
+            Number.isFinite(retryHeader) && retryHeader > 0
+              ? Math.min(retryHeader, 120)
+              : 15;
           modelCooldownUntil.set(`groq:${model}`, Date.now() + waitSec * 1000);
-          console.warn(`[llm:groq] model ${model} HTTP ${res.status}, cooling down ${waitSec}s`);
+          console.warn(
+            `[llm:groq] model ${model} HTTP ${res.status}, cooling down ${waitSec}s`,
+          );
           continue;
         }
         if (!res.ok) {
           const errText = await res.text().catch(() => '');
-          console.warn(`[llm:groq] model ${model} HTTP ${res.status}: ${errText.slice(0, 100)}`);
+          console.warn(
+            `[llm:groq] model ${model} HTTP ${res.status}: ${errText.slice(0, 100)}`,
+          );
           continue;
         }
         const data = await res.json();
         const text = data?.choices?.[0]?.message?.content?.trim();
         if (text) return text;
       } catch (err) {
-        modelCooldownUntil.set(`groq:${model}`, Date.now() + 15_000);
+        modelCooldownUntil.set(`groq:${model}`, Date.now() + 12_000);
         console.warn(`[llm:groq] model ${model} error: ${err.message}`);
       } finally {
         clearTimeout(timer);
@@ -303,14 +339,14 @@ async function tryGroqModels(
     const discovered = await discoverGroqModels(env.GROQ_API_KEY);
     const extra = uniqueNonEmpty(discovered)
       .filter((m) => isModelUsable('groq', m))
-      .slice(0, 1);
+      .slice(0, 2);
     if (extra.length > 0) {
       const hit = await tryList(extra);
       if (hit) return hit;
     }
   }
 
-  providerCooldownUntil.set('groq', Date.now() + 20_000);
+  providerCooldownUntil.set('groq', Date.now() + 10_000);
   return null;
 }
 
@@ -318,12 +354,13 @@ async function generateTextWithFallback(
   systemPrompt,
   userPrompt,
   temperature = 0.2,
-  preferredGroqModels = DEFAULT_GROQ_MODELS,
+  options = {},
 ) {
   if (env.LLM_PROVIDER === 'none') return null;
 
-  const order =
+  const defaultOrder =
     env.LLM_PROVIDER === 'gemini' ? ['gemini', 'groq'] : ['groq', 'gemini'];
+  const order = options.providerOrder ?? defaultOrder;
 
   for (const provider of order) {
     const hasKey =
@@ -334,12 +371,17 @@ async function generateTextWithFallback(
     try {
       const out =
         provider === 'gemini'
-          ? await tryGeminiModels(systemPrompt, userPrompt, temperature)
+          ? await tryGeminiModels(
+              systemPrompt,
+              userPrompt,
+              temperature,
+              options.geminiModels ?? GENERAL_GEMINI_MODELS,
+            )
           : await tryGroqModels(
               systemPrompt,
               userPrompt,
               temperature,
-              preferredGroqModels,
+              options.groqModels ?? ASK_GROQ_MODELS,
             );
       if (out) return out;
     } catch (err) {
@@ -379,6 +421,7 @@ export function fallbackBallCommentary(ball) {
 
 /**
  * M6a: Generates a single line of commentary strictly from the ball payload.
+ * Prefers fast Gemini 3.1 Flash-Lite first to keep Groq quota free for Q&A/moderation.
  */
 export async function generateBallCommentary(ball) {
   const ballFact = {
@@ -400,7 +443,11 @@ export async function generateBallCommentary(ball) {
     systemPrompt,
     JSON.stringify(ballFact),
     0.3,
-    COMMENTARY_GROQ_MODELS,
+    {
+      providerOrder: ['gemini', 'groq'],
+      geminiModels: COMMENTARY_GEMINI_MODELS,
+      groqModels: COMMENTARY_GROQ_MODELS,
+    },
   );
   if (!aiLine) return fallbackBallCommentary(ball);
   return aiLine.replace(/\s+/g, ' ').trim();
@@ -410,15 +457,25 @@ const ABUSIVE_PATTERN =
   /\b(fuck|fucking|shit|bitch|asshole|bastard|dick|cunt|slut|whore|idiot|moron|stupid|dumbass|retard|kill yourself|kys|hate you|chutiya|madarchod|behenchod|bhosdike|harami|kamina|gandu|randi)\b/i;
 
 const THREAT_PATTERN =
-  /\b(kill|murder|stab|shoot|bomb|blow up|attack|beat|smash|break|hurt|harm|hunt|slaughter|hang|burn|destroy|assault|choke|slit|rape|suicide)\s+(you|him|her|them|your|ur|u|everyone|all|people|fans|players|family|legs|face|head|house)\b|\b(i(?:'m| will| gonna|'ll| am going to)|we(?:'ll| will))\s+(find|get|hurt|kill|beat|attack|shoot|stab|destroy|break|end|ruin)\s+(you|ur|u|your|them|him|her)\b|\b(watch your back|watch yourself|wait outside|meet me outside|going to regret|you(?:'ll| will) regret|coming for you|make you pay|you(?:'re| are) dead|hope you die|go die|drop dead|find where you live|track you down|catch you after|leaves? .+ safely)\b/i;
+  /\b(kill|murder|stab|shoot|bomb|blow up|attack|beat|smash|break|hurt|harm|hunt|slaughter|hang|burn|destroy|assault|choke|slit|rape|suicide)\s+(?:the\s+|that\s+|this\s+|an?\s+|some\s+|all\s+|our\s+|your\s+)?(?:[a-z']+\s+){0,2}(you|him|her|them|your|ur|u|everyone|all|people|fans|players|umpire|umpires|referee|family|legs|face|head|house)\b|\b(i(?:'m| will| gonna|'ll| am going to)|we(?:'ll| will)|someone should)\s+(?:[a-z']+\s+){0,2}(find|get|hurt|kill|beat|attack|shoot|stab|destroy|break|end|ruin)\b|\b(watch your back|watch yourself|wait outside|meet me outside|going to regret|you(?:'ll| will) regret|coming for you|make you pay|you(?:'re| are) dead|hope you die|go die|drop dead|not be allowed to live|should not live|shouldn't live|deserve to die|find where you live|track you down|catch you after|leaves? .+ safely)\b/i;
+
+const HATE_PATTERN =
+  /\b(go back to your country|go back where you came from|dirty people|people like you should|your kind does not belong|subhuman|vermin)\b/i;
 
 /**
- * M5: Moderates fan chat using a fast deterministic slur/threat check followed
- * by an LLM safety classification when configured.
+ * M5: Moderates fan chat using deterministic slur/threat/hate checks followed
+ * by an LLM safety classification (preferring Groq safeguard-20b, then Gemini 3.1).
  */
 export async function moderateChatMessage(text) {
-  if (ABUSIVE_PATTERN.test(text) || THREAT_PATTERN.test(text)) {
-    return { allowed: false, reason: 'Message contains abusive or threatening language.' };
+  if (
+    ABUSIVE_PATTERN.test(text) ||
+    THREAT_PATTERN.test(text) ||
+    HATE_PATTERN.test(text)
+  ) {
+    return {
+      allowed: false,
+      reason: 'Message contains abusive, hateful, or threatening language.',
+    };
   }
 
   const hasAnyKey = Boolean(env.GEMINI_API_KEY || env.GROQ_API_KEY);
@@ -429,7 +486,7 @@ export async function moderateChatMessage(text) {
   const systemPrompt = [
     'You are a strict safety moderator for a public live sports chat.',
     'Reply ONLY ALLOW or BLOCK.',
-    'Reply BLOCK for ANY direct or implied threats, intimidation, stalking, or warnings of harm (such as waiting outside, regretting it, finding someone, hurting someone), plus hate speech, slurs, profanity, harassment, personal insults, sexual content, or self-harm.',
+    'Reply BLOCK for ANY abuse, hate speech, xenophobia (e.g. "go back to your country", "dirty people"), dehumanization or death wishes ("should not be allowed to live"), direct or implied threats, intimidation, stalking, or incitement to harm players, fans, or officials (e.g. "break that umpire\'s legs").',
     'Reply ALLOW only for harmless cricket banter like "what a six", "come on India", or "bowler got smashed".',
   ].join(' ');
 
@@ -437,11 +494,18 @@ export async function moderateChatMessage(text) {
     systemPrompt,
     `Message: ${JSON.stringify(text)}`,
     0,
-    MODERATION_GROQ_MODELS,
+    {
+      providerOrder: ['groq', 'gemini'],
+      groqModels: MODERATION_GROQ_MODELS,
+      geminiModels: COMMENTARY_GEMINI_MODELS,
+    },
   );
 
   if (verdict && /\bBLOCK\b/i.test(verdict)) {
-    return { allowed: false, reason: 'Message flagged by AI moderation for abuse or threats.' };
+    return {
+      allowed: false,
+      reason: 'Message flagged by AI moderation for abuse, hate, or threats.',
+    };
   }
 
   return { allowed: true };
@@ -468,13 +532,18 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
   const balls = ballsRes.rows;
 
   const inningsStats = {};
+  const oversBreakdown = [];
+  const allFallOfWickets = [];
   const matchTotals = {
     totalRuns: 0,
     totalWickets: 0,
     totalSixes: 0,
     totalFours: 0,
+    totalExtras: 0,
     totalWides: 0,
     totalNoBalls: 0,
+    totalByes: 0,
+    totalLegByes: 0,
   };
 
   for (const inn of [1, 2]) {
@@ -483,9 +552,15 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
 
     const battersMap = new Map();
     const bowlersMap = new Map();
+    const oversMap = new Map();
     const fallOfWickets = [];
     let innSixes = 0;
     let innFours = 0;
+    let innExtras = 0;
+    let innWides = 0;
+    let innNoBalls = 0;
+    let innByes = 0;
+    let innLegByes = 0;
 
     for (const b of innBalls) {
       if (!battersMap.has(b.batsman)) {
@@ -514,14 +589,37 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
         innSixes += 1;
         matchTotals.totalSixes += 1;
       }
+      if (b.extras > 0) {
+        innExtras += b.extras;
+        matchTotals.totalExtras += b.extras;
+        if (b.extra_type === 'wide') {
+          innWides += b.extras;
+          matchTotals.totalWides += b.extras;
+        } else if (b.extra_type === 'noball') {
+          innNoBalls += b.extras;
+          matchTotals.totalNoBalls += b.extras;
+        } else if (b.extra_type === 'bye') {
+          innByes += b.extras;
+          matchTotals.totalByes += b.extras;
+        } else if (b.extra_type === 'legbye') {
+          innLegByes += b.extras;
+          matchTotals.totalLegByes += b.extras;
+        }
+      }
       if (b.is_wicket) {
         bat.out = true;
         bat.dismissal = `${b.wicket_type || 'out'} (b ${b.bowler})`;
-        fallOfWickets.push({
+        const fow = {
+          innings: inn,
+          battingTeam: b.batting_team,
           score: `${b.total_runs}/${b.total_wickets}`,
           over: formatOvers(b.legal_balls),
           batsman: b.dismissed_player || b.batsman,
-        });
+          bowler: b.bowler,
+          wicketType: b.wicket_type || 'out',
+        };
+        fallOfWickets.push(fow);
+        allFallOfWickets.push(fow);
       }
 
       if (!bowlersMap.has(b.bowler)) {
@@ -539,17 +637,30 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
       if (b.extra_type !== 'bye' && b.extra_type !== 'legbye') {
         bowl.runsConceded += b.runs_batter + b.extras;
       }
-      if (b.extra_type === 'wide') {
-        bowl.wides += 1;
-        matchTotals.totalWides += 1;
-      }
-      if (b.extra_type === 'noball') {
-        bowl.noBalls += 1;
-        matchTotals.totalNoBalls += 1;
-      }
+      if (b.extra_type === 'wide') bowl.wides += 1;
+      if (b.extra_type === 'noball') bowl.noBalls += 1;
       if (b.is_wicket && b.wicket_type !== 'run out') {
         bowl.wickets += 1;
       }
+
+      if (!oversMap.has(b.over_number)) {
+        oversMap.set(b.over_number, {
+          innings: inn,
+          battingTeam: b.batting_team,
+          over: b.over_number,
+          runs: 0,
+          wickets: 0,
+          bowler: b.bowler,
+        });
+      }
+      const ov = oversMap.get(b.over_number);
+      ov.runs += b.runs_batter + b.extras;
+      if (b.is_wicket) ov.wickets += 1;
+      ov.bowler = b.bowler;
+    }
+
+    for (const ov of oversMap.values()) {
+      oversBreakdown.push(ov);
     }
 
     const lastBall = innBalls[innBalls.length - 1];
@@ -577,10 +688,12 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
       [...batting].sort(
         (a, b) => b.runs - a.runs || a.ballsFaced - b.ballsFaced,
       )[0] ?? null;
-    const topWicketTaker =
+    const candidateBowler =
       [...bowling].sort(
         (a, b) => b.wickets - a.wickets || a.runsConceded - b.runsConceded,
       )[0] ?? null;
+    const topWicketTaker =
+      candidateBowler && candidateBowler.wickets > 0 ? candidateBowler : null;
 
     inningsStats[`innings${inn}`] = {
       battingTeam: lastBall.batting_team,
@@ -591,6 +704,13 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
       runRate: calculateRunRate(lastBall.total_runs, lastBall.legal_balls),
       fours: innFours,
       sixes: innSixes,
+      extras: {
+        total: innExtras,
+        wides: innWides,
+        noBalls: innNoBalls,
+        byes: innByes,
+        legByes: innLegByes,
+      },
       topScorer,
       topWicketTaker,
       batting,
@@ -598,6 +718,24 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
       fallOfWickets,
     };
   }
+
+  const latestBall = balls[balls.length - 1] ?? null;
+  const inn2 = inningsStats.innings2 ?? null;
+  const latestLegalBalls = latestBall?.legal_balls ?? 0;
+  const maxBalls = match.overs_limit * 6;
+  const ballsRemaining = Math.max(0, maxBalls - latestLegalBalls);
+  const runsNeeded =
+    match.innings === 2 && match.target != null && inn2
+      ? Math.max(0, match.target - inn2.totalRuns)
+      : match.innings === 2 && match.target != null
+        ? match.target
+        : null;
+
+  const mostExpensiveOver =
+    [...oversBreakdown].sort(
+      (a, b) => b.runs - a.runs || a.over - b.over,
+    )[0] ?? null;
+  const lastWicket = allFallOfWickets[allFallOfWickets.length - 1] ?? null;
 
   return {
     matchId: match.id,
@@ -610,7 +748,23 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
     target: match.target,
     cycle,
     totalDeliveriesRecorded: balls.length,
+    liveState: latestBall
+      ? {
+          battingTeam: latestBall.batting_team,
+          bowlingTeam: latestBall.bowling_team,
+          currentStriker: latestBall.batsman,
+          currentNonStriker: latestBall.non_striker,
+          currentBowler: latestBall.bowler,
+          latestOver: `${latestBall.over_number - 1}.${latestBall.ball_in_over}`,
+          latestScore: `${latestBall.total_runs}/${latestBall.total_wickets}`,
+          runsNeeded,
+          ballsRemaining: match.innings === 2 ? ballsRemaining : null,
+        }
+      : null,
     matchTotals,
+    mostExpensiveOver,
+    lastWicket,
+    oversBreakdown,
     ...inningsStats,
     recentBalls: balls.slice(-8).map((b) => ({
       seq: b.seq,
@@ -648,6 +802,15 @@ export function deterministicAnswer(question, stats) {
 
   const q = question.toLowerCase();
 
+  // Strictly refuse questions about other matches, past days, or out-of-scope data
+  if (
+    /\b(yesterday|yesterday's|last match|previous match|earlier match|other match|tomorrow|next match|last week|last year|2020|2021|2022|2023|2024|2025|weather|rain|stadium|pitch|umpire|toss|career|ipl|world cup|test match|odi|predict|who will win|odds|salary|age|coach|captain|wife|born|debut)\b/.test(
+      q,
+    )
+  ) {
+    return 'I cannot answer that because the stored match data only tracks live ball-by-ball deliveries, scores, batting, and bowling figures for this current live match.';
+  }
+
   const allBatters = [
     ...(stats.innings1?.batting ?? []).map((b) => ({
       ...b,
@@ -669,12 +832,59 @@ export function deterministicAnswer(question, stats) {
     })),
   ];
 
-  if (
-    /\b(weather|rain|stadium|pitch|umpire|toss|career|ipl|world cup|predict|who will win|odds|salary|age|coach|captain|wife|born|debut)\b/.test(
-      q,
-    )
-  ) {
-    return 'I cannot answer that because the stored match data only tracks live ball-by-ball deliveries, scores, batting, and bowling figures for this match.';
+  // Extras breakdown
+  if (/\b(extra|extras|wide|wides|no ball|noball|no-ball|bye|byes|legbye|leg bye)\b/.test(q)) {
+    const t = stats.matchTotals || {};
+    return `Total extras in this match cycle: ${t.totalExtras ?? 0} (${t.totalWides ?? 0} wide(s), ${t.totalNoBalls ?? 0} no-ball(s), ${t.totalByes ?? 0} bye(s), ${t.totalLegByes ?? 0} leg-bye(s)).`;
+  }
+
+  // Last wicket / how wicket fell
+  if (/\b(last wicket|wicket fall|how did .+ get out|how .+ out|dismissal)\b/.test(q)) {
+    if (!stats.lastWicket) {
+      return 'No wickets have fallen yet in the current match cycle.';
+    }
+    const lw = stats.lastWicket;
+    return `The last wicket was ${lw.batsman} (${lw.wicketType}) bowled by ${lw.bowler} at ${lw.battingTeam} ${lw.score} in ${lw.over} overs (innings ${lw.innings}).`;
+  }
+
+  // Most expensive over
+  if (/\b(expensive over|costliest over|highest scoring over|biggest over|most runs in an over)\b/.test(q)) {
+    if (!stats.mostExpensiveOver) {
+      return 'No overs have been bowled yet in the current match cycle.';
+    }
+    const mo = stats.mostExpensiveOver;
+    return `The most expensive over so far is innings ${mo.innings}, over ${mo.over} (${mo.bowler} to ${mo.battingTeam}), which cost ${mo.runs} runs${mo.wickets > 0 ? ` and ${mo.wickets} wicket(s)` : ''}.`;
+  }
+
+  // Who is bowling right now (English + Hindi/Hinglish)
+  if (/\b(who is bowling|who's bowling|current bowler|bowling now|kaun ball|kaun bowling|gendbaaz)\b/.test(q)) {
+    if (!stats.liveState?.currentBowler) {
+      return 'No bowler has bowled yet in the current match cycle.';
+    }
+    const bowler = allBowlers.find(
+      (b) => b.name === stats.liveState.currentBowler,
+    );
+    return bowler
+      ? `${bowler.name} (${bowler.team}) is currently bowling (${bowler.wickets} wicket(s) for ${bowler.runsConceded} runs in ${bowler.overs} overs, economy ${bowler.economy}).`
+      : `${stats.liveState.currentBowler} is currently bowling.`;
+  }
+
+  // Who is batting / at the crease
+  if (/\b(who is batting|who's batting|at the crease|on strike|current batter|ballebaaz)\b/.test(q)) {
+    if (!stats.liveState?.currentStriker) {
+      return 'No batters have faced a delivery yet in the current match cycle.';
+    }
+    return `At the crease for ${stats.liveState.battingTeam}: ${stats.liveState.currentStriker} (on strike) and ${stats.liveState.currentNonStriker}.`;
+  }
+
+  // Runs needed to win / chase status
+  if (/\b(need|needed|to win|chase|chasing|balls left|balls remaining|runs left|kitne chahiye|jeetna)\b/.test(q)) {
+    if (stats.currentInnings === 1 || stats.target == null) {
+      const inn1 = stats.innings1;
+      return `Innings 1 is still underway (${inn1?.battingTeam}: ${inn1?.totalRuns}/${inn1?.totalWickets} in ${inn1?.overs} overs); no chase target has been set yet.`;
+    }
+    const ls = stats.liveState;
+    return `${ls.battingTeam} need ${ls.runsNeeded} run(s) from ${ls.ballsRemaining} legal ball(s) to reach the target of ${stats.target} (current score ${ls.latestScore}).`;
   }
 
   const totalSixes =
@@ -684,10 +894,13 @@ export function deterministicAnswer(question, stats) {
     stats.matchTotals?.totalFours ??
     allBatters.reduce((sum, b) => sum + (b.fours || 0), 0);
 
-  if (/\b(six|sixes|6s)\b/.test(q) && /\b(four|fours|4s|boundar)\b/.test(q)) {
+  if (
+    (/\b(six|sixes|6s|chhakke|chhakka)\b/.test(q) &&
+      /\b(four|fours|4s|boundar|chauke|chauka)\b/.test(q))
+  ) {
     return `In the current match cycle, ${totalSixes} six(es) and ${totalFours} four(s) have been hit.`;
   }
-  if (/\b(six|sixes|6s)\b/.test(q)) {
+  if (/\b(six|sixes|6s|chhakke|chhakka)\b/.test(q)) {
     return `${totalSixes} six(es) have been hit in the current match cycle (${
       stats.innings1 ? `${stats.innings1.battingTeam}: ${stats.innings1.sixes ?? 0}` : ''
     }${
@@ -696,7 +909,7 @@ export function deterministicAnswer(question, stats) {
       stats.innings2 ? `${stats.innings2.battingTeam}: ${stats.innings2.sixes ?? 0}` : ''
     }).`;
   }
-  if (/\b(four|fours|4s|boundar)\b/.test(q)) {
+  if (/\b(four|fours|4s|boundar|chauke|chauka)\b/.test(q)) {
     return `${totalFours} four(s) and ${totalSixes} six(es) have been hit in the current match cycle.`;
   }
 
@@ -712,7 +925,9 @@ export function deterministicAnswer(question, stats) {
     const top = [...allBowlers].sort(
       (a, b) => b.wickets - a.wickets || a.runsConceded - b.runsConceded,
     )[0];
-    if (!top) return 'No bowling records exist yet in the current match data.';
+    if (!top || top.wickets === 0) {
+      return 'No wickets have fallen yet in the current match cycle (0 wickets taken so far).';
+    }
     return `The leading wicket-taker so far is ${top.name} (${top.team}) with ${top.wickets} wicket(s) for ${top.runsConceded} runs in ${top.overs} overs (economy ${top.economy}).`;
   }
 
@@ -737,7 +952,16 @@ export function deterministicAnswer(question, stats) {
     return 'I cannot answer that from the stored match data because that player has no recorded deliveries in the current match cycle.';
   }
 
-  if (/\b(current score|score|run rate|overs|target|status)\b/.test(q) && !/\bdid\b/.test(q)) {
+  // Hindi/Hinglish wickets
+  if (/\b(kitne wicket|wicket gire|kitna wicket)\b/.test(q)) {
+    return `Total wickets fallen in this match cycle: ${stats.matchTotals?.totalWickets ?? 0}.`;
+  }
+
+  // Current score & run rate (including Hindi/Hinglish "kitne run bane hain")
+  if (
+    (/\b(current score|score|run rate|overs|target|status|kitne run|kitna score|run bane)\b/.test(q) &&
+      !/\bdid\b/.test(q))
+  ) {
     const parts = [];
     if (stats.innings1) {
       parts.push(
@@ -758,8 +982,6 @@ export function deterministicAnswer(question, stats) {
 
 /**
  * M6b: Grounded "Ask the match" endpoint logic.
- * Computes exact SQL/service stats first and forces the LLM to use ONLY those facts
- * or refuse when the dataset cannot answer.
  */
 export async function answerMatchQuestion(matchId, question) {
   const stats = await buildGroundedMatchStats(matchId);
@@ -770,18 +992,33 @@ export async function answerMatchQuestion(matchId, question) {
     return "I don't have any ball-by-ball data for this match cycle yet, so I cannot answer match stats questions right now.";
   }
 
+  // Guard yesterday / external / 0-wicket edge cases cleanly even before LLM
+  const qLower = question.toLowerCase();
+  if (
+    /\b(yesterday|yesterday's|last match|previous match|earlier match|other match|tomorrow|next match)\b/.test(
+      qLower,
+    )
+  ) {
+    return 'I cannot answer that because the stored match data only tracks this current live demo match, not yesterday’s or other matches.';
+  }
+
   const systemPrompt = [
     'You are Krikbuzz AI, a strictly grounded cricket match analyst.',
     'RULES:',
     '1. Answer ONLY using the exact facts and numbers in the recorded match JSON below.',
     '2. NEVER invent, estimate, or extrapolate any number, player, weather, toss, career stat, or future outcome.',
-    '3. If the question asks about ANY player not present in the recorded match JSON (for example Sachin Tendulkar, MS Dhoni, etc.), or about weather, pitch, toss, umpires, career stats, or future outcomes, clearly refuse: "I cannot answer that from the stored match data." NEVER answer with the team score when asked about an unrecorded player.',
-    '4. For questions about sixes, fours, wickets, batters, or bowlers in the recorded match JSON, cite only the exact figures present.',
-    '5. Keep answers concise (1 to 3 sentences) in plain natural language.',
+    '3. If the question asks about ANY player not present in the recorded match JSON (for example Sachin Tendulkar, MS Dhoni), or about yesterday\'s/other matches, weather, pitch, toss, umpires, career stats, or future outcomes, clearly refuse: "I cannot answer that from the stored match data." NEVER substitute today\'s team score for another player or match.',
+    '4. If asked who has the most wickets when every bowler has 0 wickets, clearly state that no wickets have fallen yet.',
+    '5. If the user asks in Hindi or Hinglish (e.g. "kitne run bane hain?"), understand the cricket question and answer clearly using ONLY the recorded figures (liveState, matchTotals, extras, oversBreakdown, lastWicket, batting, bowling).',
+    '6. Keep answers concise (1 to 3 sentences) in plain natural language.',
   ].join('\n');
 
   const userPrompt = `RECORDED_MATCH_STATS:\n${JSON.stringify(stats)}\n\nQUESTION: ${question}`;
-  const aiAnswer = await generateTextWithFallback(systemPrompt, userPrompt, 0);
+  const aiAnswer = await generateTextWithFallback(systemPrompt, userPrompt, 0, {
+    providerOrder: ['groq', 'gemini'],
+    groqModels: ASK_GROQ_MODELS,
+    geminiModels: GENERAL_GEMINI_MODELS,
+  });
 
   if (!aiAnswer) {
     return deterministicAnswer(question, stats);
@@ -791,6 +1028,7 @@ export async function answerMatchQuestion(matchId, question) {
 
 /**
  * G2: Generates 3 factual highlights when an innings finishes.
+ * Prefers fast Gemini 3.1 Flash-Lite first, then Groq failover.
  */
 export async function generateInningsSummary(matchId, cycle, innings) {
   const stats = await buildGroundedMatchStats(matchId, cycle);
@@ -816,6 +1054,11 @@ export async function generateInningsSummary(matchId, cycle, innings) {
     systemPrompt,
     JSON.stringify(inn),
     0.1,
+    {
+      providerOrder: ['gemini', 'groq'],
+      geminiModels: COMMENTARY_GEMINI_MODELS,
+      groqModels: ASK_GROQ_MODELS,
+    },
   );
   if (!raw) return fallbackHighlights;
 

@@ -169,6 +169,20 @@ export default function App() {
           },
         ].slice(-6);
 
+        const maxBalls = (prev.oversLimit ?? 5) * 6;
+        const remainingBalls = Math.max(0, maxBalls - ball.legalBalls);
+        const runsNeeded =
+          ball.innings === 2 && prev.target != null
+            ? Math.max(0, prev.target - ball.totalRuns)
+            : null;
+        const nextReqRate =
+          ball.innings === 2 &&
+          runsNeeded !== null &&
+          runsNeeded > 0 &&
+          remainingBalls > 0
+            ? Number(((runsNeeded * 6) / remainingBalls).toFixed(2))
+            : null;
+
         return {
           ...prev,
           cycle: ball.cycle,
@@ -187,6 +201,8 @@ export default function App() {
             legalBalls: ball.legalBalls,
             overs: ball.overs,
             runRate: ball.runRate,
+            target: prev.target,
+            requiredRunRate: nextReqRate,
             recentBalls: nextRecent,
           },
         };

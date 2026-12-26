@@ -333,12 +333,14 @@ export function ScoreboardHeader({
                   <dt>Run rate</dt>
                   <dd>{Number(sb.runRate).toFixed(2)}</dd>
                 </div>
-                {sb.requiredRunRate != null && (
-                  <div>
-                    <dt>Required rate</dt>
-                    <dd>{Number(sb.requiredRunRate).toFixed(2)}</dd>
-                  </div>
-                )}
+                {match.innings === 2 &&
+                  sb.requiredRunRate != null &&
+                  runsNeeded > 0 && (
+                    <div>
+                      <dt>Required rate</dt>
+                      <dd>{Number(sb.requiredRunRate).toFixed(2)}</dd>
+                    </div>
+                  )}
                 {sb.target != null && (
                   <div>
                     <dt>Target</dt>
