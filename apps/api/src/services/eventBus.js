@@ -67,7 +67,7 @@ export async function publishMatchEvent(matchId, event) {
  */
 export async function touchActiveViewer(matchId) {
   try {
-    await redisCmd.set(`match:${matchId}:active_viewer`, '1', 'EX', 60);
+    await redisCmd.set(`match:${matchId}:active_viewer`, '1', 'EX', 20);
   } catch {
     // Non-critical optimization
   }

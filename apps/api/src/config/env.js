@@ -27,10 +27,10 @@ const envSchema = z.object({
   DEMO_BALL_INTERVAL_MS: z.coerce.number().int().min(500).max(3000).default(2500),
   LLM_PROVIDER: z.enum(['gemini', 'groq', 'none']).default('gemini'),
   GEMINI_API_KEY: z.string().optional().default(''),
-  GEMINI_MODEL: z.string().default('gemini-2.5-flash-lite'),
+  GEMINI_MODEL: z.string().default('gemini-3.5-flash'),
   GROQ_API_KEY: z.string().optional().default(''),
-  GROQ_MODEL: z.string().default('llama-3.1-8b-instant'),
-  LLM_TIMEOUT_MS: z.coerce.number().int().min(500).max(15000).default(4000),
+  GROQ_MODEL: z.string().default('openai/gpt-oss-20b'),
+  LLM_TIMEOUT_MS: z.coerce.number().int().min(500).max(15000).default(8000),
   SERVE_STATIC: z
     .string()
     .optional()

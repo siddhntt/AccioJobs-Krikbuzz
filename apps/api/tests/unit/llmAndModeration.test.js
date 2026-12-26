@@ -26,19 +26,28 @@ describe('Day 3 AI & Moderation', () => {
     expect(line).toContain('IND 24/1 (2.3)');
   });
 
-  it('blocks abusive chat messages deterministically', async () => {
+  it('blocks abusive and non-swear threatening chat messages deterministically', async () => {
     const blocked = await moderateChatMessage('you are a fucking idiot');
     expect(blocked.allowed).toBe(false);
+
+    const threat = await moderateChatMessage('i will break your legs when i find you');
+    expect(threat.allowed).toBe(false);
 
     const allowed = await moderateChatMessage('What a clean cover drive!');
     expect(allowed.allowed).toBe(true);
   });
 
-  it('answers top scorer from stats and refuses out-of-scope questions', () => {
+  it('answers top scorer and sixes from stats and refuses unknown players or weather', () => {
     const fakeStats = {
       currentInnings: 1,
       totalDeliveriesRecorded: 12,
       target: null,
+      matchTotals: {
+        totalRuns: 28,
+        totalWickets: 1,
+        totalSixes: 2,
+        totalFours: 3,
+      },
       innings1: {
         battingTeam: 'IND',
         bowlingTeam: 'AUS',
@@ -46,6 +55,8 @@ describe('Day 3 AI & Moderation', () => {
         totalWickets: 1,
         overs: '2.0',
         runRate: 14,
+        sixes: 2,
+        fours: 3,
         batting: [
           {
             name: 'Virat Kohli',
@@ -71,6 +82,15 @@ describe('Day 3 AI & Moderation', () => {
     const topAnswer = deterministicAnswer('Who is the top scorer?', fakeStats);
     expect(topAnswer).toContain('Virat Kohli');
     expect(topAnswer).toContain('19');
+
+    const sixesAnswer = deterministicAnswer('How many sixes have been hit?', fakeStats);
+    expect(sixesAnswer).toContain('2');
+
+    const sachinAnswer = deterministicAnswer(
+      'How many runs did Sachin Tendulkar score?',
+      fakeStats,
+    );
+    expect(sachinAnswer).toMatch(/cannot answer/i);
 
     const weatherAnswer = deterministicAnswer(
       'What is the stadium weather?',

@@ -44,6 +44,7 @@ export default function App() {
   const [myPredictions, setMyPredictions] = useState([]);
   const [chatMessages, setChatMessages] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [initialLoaded, setInitialLoaded] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [simulating, setSimulating] = useState(false);
   const [wicketAlertsEnabled, setWicketAlertsEnabled] = useState(false);
@@ -51,11 +52,18 @@ export default function App() {
   const [askLoading, setAskLoading] = useState(false);
   const [askError, setAskError] = useState('');
   const wicketAlertsRef = useRef(false);
+  const matchCycleRef = useRef(match?.cycle ?? 0);
   const tabRefs = useRef([]);
 
   useEffect(() => {
     wicketAlertsRef.current = wicketAlertsEnabled;
   }, [wicketAlertsEnabled]);
+
+  useEffect(() => {
+    if (match?.cycle) {
+      matchCycleRef.current = match.cycle;
+    }
+  }, [match?.cycle]);
 
   const initialSeq =
     balls.length > 0 ? balls[balls.length - 1].seq : (match?.lastSeq ?? 0);
@@ -106,7 +114,10 @@ export default function App() {
           setLoadError(err.message || 'Failed to load live match.');
         }
       } finally {
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+          setInitialLoaded(true);
+        }
       }
     };
     void loadInitial();
@@ -131,6 +142,10 @@ export default function App() {
 
   const handleBall = useCallback(
     (ball) => {
+      if (matchCycleRef.current && ball.cycle < matchCycleRef.current) {
+        return;
+      }
+
       setBalls((prev) => {
         if (prev.some((b) => b.seq === ball.seq)) return prev;
         const isNewCycle =
@@ -257,6 +272,7 @@ export default function App() {
   const { streamStatus } = useMatchStream({
     matchId,
     initialSeq,
+    enabled: initialLoaded,
     onBall: handleBall,
     onCommentary: handleCommentary,
     onChat: handleChat,

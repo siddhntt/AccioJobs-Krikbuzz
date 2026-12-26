@@ -17,6 +17,7 @@ export function buildWsUrl(matchId, sinceSeq) {
 export function useMatchStream({
   matchId,
   initialSeq,
+  enabled = true,
   onBall,
   onCommentary,
   onChat,
@@ -55,6 +56,8 @@ export function useMatchStream({
   }, [initialSeq]);
 
   useEffect(() => {
+    if (!enabled) return undefined;
+
     let closedByUser = false;
     let ws = null;
     let retryTimer = null;
@@ -138,7 +141,7 @@ export function useMatchStream({
       if (retryTimer) clearTimeout(retryTimer);
       ws?.close();
     };
-  }, [matchId]);
+  }, [matchId, enabled]);
 
   return { streamStatus: status };
 }

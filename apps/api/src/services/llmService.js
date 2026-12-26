@@ -2,43 +2,93 @@ import { env } from '../config/env.js';
 import { pool } from '../db/pool.js';
 import { calculateRunRate, formatOvers } from './cricketMath.js';
 
-const resolvedModelCache = {
-  gemini: null,
-  groq: null,
-};
+const DEFAULT_GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+];
 
-async function discoverGeminiModel(apiKey) {
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
-  );
-  if (!res.ok) return null;
-  const data = await res.json();
-  const candidates = (data.models || []).filter(
-    (m) =>
-      Array.isArray(m.supportedGenerationMethods) &&
-      m.supportedGenerationMethods.includes('generateContent') &&
-      /gemini/i.test(m.name),
-  );
-  const preferred =
-    candidates.find((m) => /flash-lite/i.test(m.name)) ||
-    candidates.find((m) => /flash/i.test(m.name)) ||
-    candidates[0];
-  return preferred ? preferred.name.replace(/^models\//, '') : null;
+const DEFAULT_GROQ_MODELS = [
+  'openai/gpt-oss-20b',
+  'qwen/qwen3.8-27b',
+];
+
+const disabledModels = new Set(['gemini-2.5-flash-lite', 'llama-3.1-8b-instant']);
+const modelCooldownUntil = new Map();
+const providerCooldownUntil = new Map();
+let discoveredGemini = [];
+let discoveredGroq = [];
+
+function isProviderCooling(provider) {
+  return Date.now() < (providerCooldownUntil.get(provider) ?? 0);
 }
 
-async function discoverGroqModel(apiKey) {
-  const res = await fetch('https://api.groq.com/openai/v1/models', {
-    headers: { Authorization: `Bearer ${apiKey}` },
-  });
-  if (!res.ok) return null;
-  const data = await res.json();
-  const candidates = (data.data || []).filter(
-    (m) => m.id && !/whisper|guard|tts|audio/i.test(m.id),
-  );
-  const preferred =
-    candidates.find((m) => /llama-3\.1-8b|llama-3\.3-70b|llama/i.test(m.id)) ||
-    candidates[0];
-  return preferred ? preferred.id : null;
+function isModelUsable(provider, model) {
+  const key = `${provider}:${model}`;
+  if (disabledModels.has(model) || disabledModels.has(key)) return false;
+  const until = modelCooldownUntil.get(key) ?? 0;
+  return Date.now() >= until;
+}
+
+function uniqueNonEmpty(list) {
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const clean = String(item || '').replace(/^models\//, '').trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+async function discoverGeminiModels(apiKey) {
+  if (discoveredGemini.length > 0) return discoveredGemini;
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+    );
+    if (!res.ok) return [];
+    const data = await res.json();
+    const list = (data.models || [])
+      .filter(
+        (m) =>
+          Array.isArray(m.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.includes('generateContent') &&
+          /gemini|gemma/i.test(m.name) &&
+          !/tts|image|transcribe|computer-use|robotics|2\.5-flash-lite/i.test(
+            m.name,
+          ),
+      )
+      .map((m) => m.name.replace(/^models\//, ''));
+    discoveredGemini = list;
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+async function discoverGroqModels(apiKey) {
+  if (discoveredGroq.length > 0) return discoveredGroq;
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/models', {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const list = (data.data || [])
+      .filter(
+        (m) =>
+          m.id &&
+          !/whisper|guard|tts|audio|orpheus|safeguard|prompt-guard|llama-3\.1-8b-instant/i.test(
+            m.id,
+          ),
+      )
+      .map((m) => m.id);
+    discoveredGroq = list;
+    return list;
+  } catch {
+    return [];
+  }
 }
 
 async function requestGemini(model, systemPrompt, userPrompt, temperature, signal) {
@@ -47,18 +97,34 @@ async function requestGemini(model, systemPrompt, userPrompt, temperature, signa
     cleanModel,
   )}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
 
+  const isGemma = /^gemma/i.test(cleanModel);
+  const body = isGemma
+    ? {
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }],
+          },
+        ],
+        generationConfig: {
+          temperature,
+          maxOutputTokens: 1024,
+        },
+      }
+    : {
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        generationConfig: {
+          temperature,
+          maxOutputTokens: 1024,
+        },
+      };
+
   return fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal,
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: systemPrompt }] },
-      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-      generationConfig: {
-        temperature,
-        maxOutputTokens: 256,
-      },
-    }),
+    body: JSON.stringify(body),
   });
 }
 
@@ -73,7 +139,7 @@ async function requestGroq(model, systemPrompt, userPrompt, temperature, signal)
     body: JSON.stringify({
       model,
       temperature,
-      max_tokens: 256,
+      max_tokens: 512,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
@@ -82,90 +148,149 @@ async function requestGroq(model, systemPrompt, userPrompt, temperature, signal)
   });
 }
 
-/**
- * Calls Gemini or Groq using native fetch with a strict timeout, auto-discovering
- * an active model if a configured model ID is deprecated/404, and failing over
- * automatically between providers if both keys exist.
- */
-async function callProvider(provider, systemPrompt, userPrompt, temperature = 0.2) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), env.LLM_TIMEOUT_MS);
+async function tryGeminiModels(systemPrompt, userPrompt, temperature) {
+  if (isProviderCooling('gemini')) return null;
 
-  try {
-    if (provider === 'gemini' && env.GEMINI_API_KEY) {
-      const initialModel = resolvedModelCache.gemini || env.GEMINI_MODEL;
-      let res = await requestGemini(
-        initialModel,
-        systemPrompt,
-        userPrompt,
-        temperature,
-        controller.signal,
-      );
+  const baseCandidates = uniqueNonEmpty([
+    env.GEMINI_MODEL,
+    ...DEFAULT_GEMINI_MODELS,
+  ])
+    .filter((m) => isModelUsable('gemini', m))
+    .slice(0, 2);
 
-      if (res.status === 404) {
-        const discovered = await discoverGeminiModel(env.GEMINI_API_KEY);
-        if (discovered && discovered !== initialModel) {
-          resolvedModelCache.gemini = discovered;
-          console.log(`[llm:gemini] switched to active model: ${discovered}`);
-          res = await requestGemini(
-            discovered,
-            systemPrompt,
-            userPrompt,
-            temperature,
-            controller.signal,
-          );
+  const perAttemptMs = env.GROQ_API_KEY
+    ? Math.min(env.LLM_TIMEOUT_MS, 3500)
+    : env.LLM_TIMEOUT_MS;
+
+  const tryList = async (models) => {
+    for (const model of models) {
+      if (!isModelUsable('gemini', model)) continue;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), perAttemptMs);
+      try {
+        const res = await requestGemini(
+          model,
+          systemPrompt,
+          userPrompt,
+          temperature,
+          controller.signal,
+        );
+        if (res.status === 404 || res.status === 400) {
+          disabledModels.add(`gemini:${model}`);
+          const errText = await res.text().catch(() => '');
+          console.warn(`[llm:gemini] model ${model} disabled (${res.status}): ${errText.slice(0, 100)}`);
+          continue;
         }
-      }
-
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        throw new Error(`Gemini HTTP ${res.status} (${errText.slice(0, 120)})`);
-      }
-      const data = await res.json();
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-      if (!text) throw new Error('Empty Gemini response');
-      return text;
-    }
-
-    if (provider === 'groq' && env.GROQ_API_KEY) {
-      const initialModel = resolvedModelCache.groq || env.GROQ_MODEL;
-      let res = await requestGroq(
-        initialModel,
-        systemPrompt,
-        userPrompt,
-        temperature,
-        controller.signal,
-      );
-
-      if (res.status === 404) {
-        const discovered = await discoverGroqModel(env.GROQ_API_KEY);
-        if (discovered && discovered !== initialModel) {
-          resolvedModelCache.groq = discovered;
-          console.log(`[llm:groq] switched to active model: ${discovered}`);
-          res = await requestGroq(
-            discovered,
-            systemPrompt,
-            userPrompt,
-            temperature,
-            controller.signal,
-          );
+        if (res.status === 429 || res.status >= 500) {
+          modelCooldownUntil.set(`gemini:${model}`, Date.now() + 30_000);
+          console.warn(`[llm:gemini] model ${model} HTTP ${res.status}, cooling down 30s`);
+          continue;
         }
+        if (!res.ok) {
+          const errText = await res.text().catch(() => '');
+          console.warn(`[llm:gemini] model ${model} HTTP ${res.status}: ${errText.slice(0, 100)}`);
+          continue;
+        }
+        const data = await res.json();
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const text = parts.map((p) => p.text || '').join('').trim();
+        if (text) return text;
+      } catch (err) {
+        modelCooldownUntil.set(`gemini:${model}`, Date.now() + 20_000);
+        console.warn(`[llm:gemini] model ${model} error: ${err.message}`);
+      } finally {
+        clearTimeout(timer);
       }
-
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        throw new Error(`Groq HTTP ${res.status} (${errText.slice(0, 120)})`);
-      }
-      const data = await res.json();
-      const text = data?.choices?.[0]?.message?.content?.trim();
-      if (!text) throw new Error('Empty Groq response');
-      return text;
     }
-
     return null;
-  } finally {
-    clearTimeout(timer);
+  };
+
+  const firstPass = await tryList(baseCandidates);
+  if (firstPass) return firstPass;
+
+  if (baseCandidates.length === 0) {
+    const discovered = await discoverGeminiModels(env.GEMINI_API_KEY);
+    const extra = uniqueNonEmpty(discovered)
+      .filter((m) => isModelUsable('gemini', m))
+      .slice(0, 1);
+    if (extra.length > 0) {
+      const hit = await tryList(extra);
+      if (hit) return hit;
+    }
   }
+
+  providerCooldownUntil.set('gemini', Date.now() + 60_000);
+  return null;
+}
+
+async function tryGroqModels(systemPrompt, userPrompt, temperature) {
+  if (isProviderCooling('groq')) return null;
+
+  const baseCandidates = uniqueNonEmpty([
+    env.GROQ_MODEL,
+    ...DEFAULT_GROQ_MODELS,
+  ])
+    .filter((m) => isModelUsable('groq', m))
+    .slice(0, 2);
+
+  const tryList = async (models) => {
+    for (const model of models) {
+      if (!isModelUsable('groq', model)) continue;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), env.LLM_TIMEOUT_MS);
+      try {
+        const res = await requestGroq(
+          model,
+          systemPrompt,
+          userPrompt,
+          temperature,
+          controller.signal,
+        );
+        if (res.status === 404 || res.status === 400) {
+          disabledModels.add(`groq:${model}`);
+          const errText = await res.text().catch(() => '');
+          console.warn(`[llm:groq] model ${model} disabled (${res.status}): ${errText.slice(0, 100)}`);
+          continue;
+        }
+        if (res.status === 429 || res.status >= 500) {
+          modelCooldownUntil.set(`groq:${model}`, Date.now() + 20_000);
+          console.warn(`[llm:groq] model ${model} HTTP ${res.status}, cooling down 20s`);
+          continue;
+        }
+        if (!res.ok) {
+          const errText = await res.text().catch(() => '');
+          console.warn(`[llm:groq] model ${model} HTTP ${res.status}: ${errText.slice(0, 100)}`);
+          continue;
+        }
+        const data = await res.json();
+        const text = data?.choices?.[0]?.message?.content?.trim();
+        if (text) return text;
+      } catch (err) {
+        modelCooldownUntil.set(`groq:${model}`, Date.now() + 15_000);
+        console.warn(`[llm:groq] model ${model} error: ${err.message}`);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return null;
+  };
+
+  const firstPass = await tryList(baseCandidates);
+  if (firstPass) return firstPass;
+
+  if (baseCandidates.length === 0) {
+    const discovered = await discoverGroqModels(env.GROQ_API_KEY);
+    const extra = uniqueNonEmpty(discovered)
+      .filter((m) => isModelUsable('groq', m))
+      .slice(0, 1);
+    if (extra.length > 0) {
+      const hit = await tryList(extra);
+      if (hit) return hit;
+    }
+  }
+
+  providerCooldownUntil.set('groq', Date.now() + 20_000);
+  return null;
 }
 
 async function generateTextWithFallback(systemPrompt, userPrompt, temperature = 0.2) {
@@ -181,7 +306,10 @@ async function generateTextWithFallback(systemPrompt, userPrompt, temperature = 
     if (!hasKey) continue;
 
     try {
-      const out = await callProvider(provider, systemPrompt, userPrompt, temperature);
+      const out =
+        provider === 'gemini'
+          ? await tryGeminiModels(systemPrompt, userPrompt, temperature)
+          : await tryGroqModels(systemPrompt, userPrompt, temperature);
       if (out) return out;
     } catch (err) {
       console.warn(`[llm:${provider}] fallback triggered:`, err.message);
@@ -247,15 +375,18 @@ export async function generateBallCommentary(ball) {
 }
 
 const ABUSIVE_PATTERN =
-  /\b(fuck|fucking|shit|bitch|asshole|bastard|dick|cunt|slut|whore|idiot|moron|stupid|dumbass|retard|kill yourself|kys|die|hate you|chutiya|madarchod|behenchod|bhosdike|harami|kamina|gandu|randi)\b/i;
+  /\b(fuck|fucking|shit|bitch|asshole|bastard|dick|cunt|slut|whore|idiot|moron|stupid|dumbass|retard|kill yourself|kys|hate you|chutiya|madarchod|behenchod|bhosdike|harami|kamina|gandu|randi)\b/i;
+
+const THREAT_PATTERN =
+  /\b(kill|murder|stab|shoot|bomb|blow up|attack|beat|smash|break|hurt|harm|hunt|slaughter|hang|burn|destroy|assault|choke|slit|rape|suicide)\s+(you|him|her|them|your|ur|u|everyone|all|people|fans|players|family|legs|face|head|house)\b|\b(i(?:'m| will| gonna|'ll| am going to)|we(?:'ll| will))\s+(find|get|hurt|kill|beat|attack|shoot|stab|destroy|break|end|ruin)\s+(you|ur|u|your|them|him|her)\b|\b(watch your back|you(?:'re| are) dead|hope you die|go die|drop dead|find where you live|track you down)\b/i;
 
 /**
- * M5: Moderates fan chat using a fast deterministic slur/abuse check followed
+ * M5: Moderates fan chat using a fast deterministic slur/threat check followed
  * by an LLM safety classification when configured.
  */
 export async function moderateChatMessage(text) {
-  if (ABUSIVE_PATTERN.test(text)) {
-    return { allowed: false, reason: 'Message contains abusive or offensive language.' };
+  if (ABUSIVE_PATTERN.test(text) || THREAT_PATTERN.test(text)) {
+    return { allowed: false, reason: 'Message contains abusive or threatening language.' };
   }
 
   const hasAnyKey = Boolean(env.GEMINI_API_KEY || env.GROQ_API_KEY);
@@ -264,7 +395,7 @@ export async function moderateChatMessage(text) {
   }
 
   const systemPrompt =
-    'You are a strict chat moderator for a family-friendly live cricket chat. Reply with ONLY "ALLOW" or "BLOCK" (no explanation). Block hate speech, slurs, harassment, threats, explicit sexual content, or severe personal insults. Allow normal sports banter like "what a six", "bowler got smashed", or "come on India".';
+    'You are a strict chat moderator for a family-friendly live cricket chat. Reply with ONLY "ALLOW" or "BLOCK" (no explanation). Block threats of violence, intimidation, hate speech, slurs, harassment, explicit sexual content, or severe personal insults even if no profanity is used. Allow normal sports banter like "what a six", "bowler got smashed", or "come on India".';
 
   const verdict = await generateTextWithFallback(
     systemPrompt,
@@ -272,8 +403,8 @@ export async function moderateChatMessage(text) {
     0,
   );
 
-  if (verdict && verdict.toUpperCase().startsWith('BLOCK')) {
-    return { allowed: false, reason: 'Message flagged by AI moderation for abuse.' };
+  if (verdict && /\bBLOCK\b/i.test(verdict)) {
+    return { allowed: false, reason: 'Message flagged by AI moderation for abuse or threats.' };
   }
 
   return { allowed: true };
@@ -300,6 +431,14 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
   const balls = ballsRes.rows;
 
   const inningsStats = {};
+  const matchTotals = {
+    totalRuns: 0,
+    totalWickets: 0,
+    totalSixes: 0,
+    totalFours: 0,
+    totalWides: 0,
+    totalNoBalls: 0,
+  };
 
   for (const inn of [1, 2]) {
     const innBalls = balls.filter((b) => b.innings === inn);
@@ -308,6 +447,8 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
     const battersMap = new Map();
     const bowlersMap = new Map();
     const fallOfWickets = [];
+    let innSixes = 0;
+    let innFours = 0;
 
     for (const b of innBalls) {
       if (!battersMap.has(b.batsman)) {
@@ -326,8 +467,16 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
       if (b.extra_type !== 'wide') {
         bat.ballsFaced += 1;
       }
-      if (b.runs_batter === 4) bat.fours += 1;
-      if (b.runs_batter === 6) bat.sixes += 1;
+      if (b.runs_batter === 4) {
+        bat.fours += 1;
+        innFours += 1;
+        matchTotals.totalFours += 1;
+      }
+      if (b.runs_batter === 6) {
+        bat.sixes += 1;
+        innSixes += 1;
+        matchTotals.totalSixes += 1;
+      }
       if (b.is_wicket) {
         bat.out = true;
         bat.dismissal = `${b.wicket_type || 'out'} (b ${b.bowler})`;
@@ -353,14 +502,23 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
       if (b.extra_type !== 'bye' && b.extra_type !== 'legbye') {
         bowl.runsConceded += b.runs_batter + b.extras;
       }
-      if (b.extra_type === 'wide') bowl.wides += 1;
-      if (b.extra_type === 'noball') bowl.noBalls += 1;
+      if (b.extra_type === 'wide') {
+        bowl.wides += 1;
+        matchTotals.totalWides += 1;
+      }
+      if (b.extra_type === 'noball') {
+        bowl.noBalls += 1;
+        matchTotals.totalNoBalls += 1;
+      }
       if (b.is_wicket && b.wicket_type !== 'run out') {
         bowl.wickets += 1;
       }
     }
 
     const lastBall = innBalls[innBalls.length - 1];
+    matchTotals.totalRuns += lastBall.total_runs;
+    matchTotals.totalWickets += lastBall.total_wickets;
+
     const batting = [...battersMap.values()].map((bat) => ({
       ...bat,
       strikeRate:
@@ -394,6 +552,8 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
       totalWickets: lastBall.total_wickets,
       overs: formatOvers(lastBall.legal_balls),
       runRate: calculateRunRate(lastBall.total_runs, lastBall.legal_balls),
+      fours: innFours,
+      sixes: innSixes,
       topScorer,
       topWicketTaker,
       batting,
@@ -413,6 +573,7 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
     target: match.target,
     cycle,
     totalDeliveriesRecorded: balls.length,
+    matchTotals,
     ...inningsStats,
     recentBalls: balls.slice(-8).map((b) => ({
       seq: b.seq,
@@ -429,14 +590,26 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
   };
 }
 
+function findPlayerInStats(questionLower, players) {
+  for (const p of players) {
+    const full = p.name.toLowerCase();
+    const parts = full.split(/\s+/).filter((t) => t.length >= 4);
+    if (
+      questionLower.includes(full) ||
+      parts.some((part) => new RegExp(`\\b${part}\\b`, 'i').test(questionLower))
+    ) {
+      return p;
+    }
+  }
+  return null;
+}
+
 export function deterministicAnswer(question, stats) {
   if (!stats || stats.totalDeliveriesRecorded === 0) {
     return "I don't have enough data to answer that yet — no balls have been bowled in the current match cycle.";
   }
 
   const q = question.toLowerCase();
-  const activeInn =
-    stats[`innings${stats.currentInnings}`] || stats.innings1 || stats.innings2;
 
   const allBatters = [
     ...(stats.innings1?.batting ?? []).map((b) => ({
@@ -460,11 +633,34 @@ export function deterministicAnswer(question, stats) {
   ];
 
   if (
-    /\b(weather|rain|stadium|pitch|umpire|toss|career|ipl|world cup|predict|who will win|odds|salary|age)\b/.test(
+    /\b(weather|rain|stadium|pitch|umpire|toss|career|ipl|world cup|predict|who will win|odds|salary|age|coach|captain|wife|born|debut)\b/.test(
       q,
     )
   ) {
     return 'I cannot answer that because the stored match data only tracks live ball-by-ball deliveries, scores, batting, and bowling figures for this match.';
+  }
+
+  const totalSixes =
+    stats.matchTotals?.totalSixes ??
+    allBatters.reduce((sum, b) => sum + (b.sixes || 0), 0);
+  const totalFours =
+    stats.matchTotals?.totalFours ??
+    allBatters.reduce((sum, b) => sum + (b.fours || 0), 0);
+
+  if (/\b(six|sixes|6s)\b/.test(q) && /\b(four|fours|4s|boundar)\b/.test(q)) {
+    return `In the current match cycle, ${totalSixes} six(es) and ${totalFours} four(s) have been hit.`;
+  }
+  if (/\b(six|sixes|6s)\b/.test(q)) {
+    return `${totalSixes} six(es) have been hit in the current match cycle (${
+      stats.innings1 ? `${stats.innings1.battingTeam}: ${stats.innings1.sixes ?? 0}` : ''
+    }${
+      stats.innings1 && stats.innings2 ? ', ' : ''
+    }${
+      stats.innings2 ? `${stats.innings2.battingTeam}: ${stats.innings2.sixes ?? 0}` : ''
+    }).`;
+  }
+  if (/\b(four|fours|4s|boundar)\b/.test(q)) {
+    return `${totalFours} four(s) and ${totalSixes} six(es) have been hit in the current match cycle.`;
   }
 
   if (/\b(top scorer|highest run|most runs|leading scorer)\b/.test(q)) {
@@ -483,7 +679,28 @@ export function deterministicAnswer(question, stats) {
     return `The leading wicket-taker so far is ${top.name} (${top.team}) with ${top.wickets} wicket(s) for ${top.runsConceded} runs in ${top.overs} overs (economy ${top.economy}).`;
   }
 
-  if (/\b(score|run rate|overs|target|status)\b/.test(q)) {
+  const matchedBatter = findPlayerInStats(q, allBatters);
+  const matchedBowler = findPlayerInStats(q, allBowlers);
+  if (matchedBatter || matchedBowler) {
+    const parts = [];
+    if (matchedBatter) {
+      parts.push(
+        `${matchedBatter.name} (${matchedBatter.team}) has scored ${matchedBatter.runs} runs off ${matchedBatter.ballsFaced} balls (${matchedBatter.fours} fours, ${matchedBatter.sixes} sixes, SR ${matchedBatter.strikeRate})`,
+      );
+    }
+    if (matchedBowler) {
+      parts.push(
+        `${matchedBowler.name} (${matchedBowler.team}) has bowling figures of ${matchedBowler.wickets} wicket(s) for ${matchedBowler.runsConceded} runs in ${matchedBowler.overs} overs (economy ${matchedBowler.economy})`,
+      );
+    }
+    return `${parts.join('; ')}.`;
+  }
+
+  if (/\b(how many runs did|did .+ score|how did .+ play|how many wickets did)\b/.test(q)) {
+    return 'I cannot answer that from the stored match data because that player has no recorded deliveries in the current match cycle.';
+  }
+
+  if (/\b(current score|score|run rate|overs|target|status)\b/.test(q) && !/\bdid\b/.test(q)) {
     const parts = [];
     if (stats.innings1) {
       parts.push(
@@ -499,11 +716,7 @@ export function deterministicAnswer(question, stats) {
     return parts.join(' | ');
   }
 
-  if (activeInn) {
-    return `Based on the stored match data: ${activeInn.battingTeam} is ${activeInn.totalRuns}/${activeInn.totalWickets} in ${activeInn.overs} overs (RR ${activeInn.runRate}). Ask about top scorer, best bowler, or current score for specific figures.`;
-  }
-
-  return 'I cannot answer that from the available match data.';
+  return 'I cannot answer that from the stored match data.';
 }
 
 /**
@@ -525,8 +738,9 @@ export async function answerMatchQuestion(matchId, question) {
     'RULES:',
     '1. Answer ONLY using the exact facts and numbers in the MATCH_DATA JSON below.',
     '2. NEVER invent, estimate, or extrapolate any number, player, weather, toss, career stat, or future outcome.',
-    '3. If the question cannot be answered from MATCH_DATA JSON (for example weather, umpires, career stats, who will win, or players not in MATCH_DATA), clearly refuse by saying: "I cannot answer that from the stored match data."',
-    '4. Keep answers concise (1 to 3 sentences) and cite exact figures from MATCH_DATA.',
+    '3. If the question asks about ANY player not present in MATCH_DATA (for example Sachin Tendulkar, MS Dhoni, etc.), or about weather, pitch, toss, umpires, career stats, or future outcomes, clearly refuse: "I cannot answer that from the stored match data." NEVER answer with the team score when asked about a player not in MATCH_DATA.',
+    '4. For questions about sixes, fours, wickets, batters, or bowlers in MATCH_DATA, sum or cite the exact counts from MATCH_DATA.',
+    '5. Keep answers concise (1 to 3 sentences) and cite exact figures from MATCH_DATA.',
   ].join('\n');
 
   const userPrompt = `MATCH_DATA:\n${JSON.stringify(stats)}\n\nQUESTION: ${question}`;

@@ -75,7 +75,7 @@ export function attachWebSocketHub(server) {
 
       viewerRefresh = setInterval(() => {
         void touchActiveViewer(matchId);
-      }, 30_000);
+      }, 10_000);
 
       if (sinceSeq !== null) {
         const missed = await getBallsSince(matchId, sinceSeq);

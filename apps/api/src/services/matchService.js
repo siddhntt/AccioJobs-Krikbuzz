@@ -141,11 +141,16 @@ export async function getMatchById(matchId) {
 }
 
 export async function getBallsSince(matchId, sinceSeq) {
+  const matchRes = await pool.query('SELECT cycle FROM matches WHERE id = $1', [
+    matchId,
+  ]);
+  if (matchRes.rowCount === 0) return [];
+  const cycle = matchRes.rows[0].cycle;
   const res = await pool.query(
     `SELECT * FROM balls
-     WHERE match_id = $1 AND seq > $2
+     WHERE match_id = $1 AND cycle = $2 AND seq > $3
      ORDER BY seq ASC`,
-    [matchId, sinceSeq],
+    [matchId, cycle, sinceSeq],
   );
   return res.rows.map(mapBallRow);
 }
