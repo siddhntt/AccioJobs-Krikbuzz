@@ -124,11 +124,10 @@ export async function emitMatchDelivery(matchId, input, options = {}) {
     })();
   }
 
-  // M6a: Non-blocking AI commentary (up to 2 concurrent, prioritizing key events when busy)
+  // M6a: Non-blocking AI commentary on highlight balls (wickets, 4s, 6s, end-of-over) with concurrency = 1
   const canRunCommentary =
     options.isManualSimulate ||
-    commentaryInFlightCount < 2 ||
-    (commentaryInFlightCount < 3 && isHighlightBall(result.ball));
+    (commentaryInFlightCount < 1 && isHighlightBall(result.ball));
 
   if (result.needsAiCommentary && canRunCommentary) {
     commentaryInFlightCount += 1;

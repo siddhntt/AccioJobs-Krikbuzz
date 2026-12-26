@@ -11,7 +11,6 @@ const GENERAL_GEMINI_MODELS = [
   'gemini-3.1-flash-lite',
   'gemini-3-flash-preview',
   'gemini-3.1-flash-lite-preview',
-  'gemini-3.5-flash',
 ];
 
 let commentaryTurn = 0;
@@ -213,8 +212,8 @@ async function tryGeminiModels(
           const retryHeader = Number(res.headers.get('retry-after'));
           const waitSec =
             Number.isFinite(retryHeader) && retryHeader > 0
-              ? Math.min(retryHeader, 120)
-              : 45;
+              ? Math.min(retryHeader, 60)
+              : 15;
           modelCooldownUntil.set(`gemini:${model}`, Date.now() + waitSec * 1000);
           console.warn(
             `[llm:gemini] model ${model} HTTP ${res.status}, cooling down ${waitSec}s`,
@@ -259,7 +258,7 @@ async function tryGeminiModels(
     }
   }
 
-  providerCooldownUntil.set('gemini', Date.now() + 30_000);
+  providerCooldownUntil.set('gemini', Date.now() + 8_000);
   return null;
 }
 
