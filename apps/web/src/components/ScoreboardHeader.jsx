@@ -209,7 +209,7 @@ export function ScoreboardHeader({
               type="search"
               value={askInput}
               onChange={(e) => setAskInput(e.target.value)}
-              placeholder="Ask the match: top scorer, wickets, run rate"
+              placeholder="Ask: top scorer, wickets, run rate"
               autoComplete="off"
             />
             {voice.supported && (

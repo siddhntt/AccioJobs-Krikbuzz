@@ -180,10 +180,10 @@ function Rig({ width, height }) {
   useEffect(() => {
     camera.position.set(6, 5.5, 11);
     camera.zoom = Math.min(
-      size.width / (width * 1.02),
-      size.height / (height * 1.08 + 3.4),
+      size.width / (width * 1.04),
+      size.height / (height * 1.18 + 4.3),
     );
-    camera.lookAt(0, height * 0.42, 0);
+    camera.lookAt(0, height * 0.46, 0);
     camera.updateProjectionMatrix();
     invalidate();
   }, [camera, size.width, size.height, width, height, invalidate]);

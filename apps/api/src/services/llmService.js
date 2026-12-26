@@ -425,7 +425,7 @@ export function fallbackBallCommentary(ball) {
  */
 export async function generateBallCommentary(ball) {
   const ballFact = {
-    over: `${ball.over - 1}.${ball.ballInOver}`,
+    over: ball.overs,
     batsman: ball.batsman,
     bowler: ball.bowler,
     runsBatter: ball.runsBatter,
@@ -760,7 +760,7 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
           currentStriker: latestBall.batsman,
           currentNonStriker: latestBall.non_striker,
           currentBowler: latestBall.bowler,
-          latestOver: `${latestBall.over_number - 1}.${latestBall.ball_in_over}`,
+          latestOver: formatOvers(latestBall.legal_balls),
           latestScore: `${latestBall.total_runs}/${latestBall.total_wickets}`,
           runsNeeded,
           ballsRemaining: match.innings === 2 ? ballsRemaining : null,
@@ -774,7 +774,7 @@ export async function buildGroundedMatchStats(matchId, specificCycle = null) {
     recentBalls: balls.slice(-8).map((b) => ({
       seq: b.seq,
       innings: b.innings,
-      over: `${b.over_number - 1}.${b.ball_in_over}`,
+      over: formatOvers(b.legal_balls),
       batsman: b.batsman,
       bowler: b.bowler,
       runsBatter: b.runs_batter,
