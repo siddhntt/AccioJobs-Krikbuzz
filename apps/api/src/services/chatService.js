@@ -70,19 +70,19 @@ export async function getRecentChatMessages(matchId, limit = 50) {
 }
 
 export async function postChatMessage({ matchId, user, text }) {
+  const mod = await moderateChatMessage(text);
+  if (!mod.allowed) {
+    const err = new Error(mod.reason || 'Message blocked by moderation.');
+    err.status = 422;
+    throw err;
+  }
+
   const rate = await checkChatRateLimit(user.id);
   if (!rate.allowed) {
     const err = new Error(
       'Rate limit exceeded: max 5 chat messages per 10 seconds.',
     );
     err.status = 429;
-    throw err;
-  }
-
-  const mod = await moderateChatMessage(text);
-  if (!mod.allowed) {
-    const err = new Error(mod.reason || 'Message blocked by moderation.');
-    err.status = 422;
     throw err;
   }
 
