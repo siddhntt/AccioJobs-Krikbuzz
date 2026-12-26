@@ -20,7 +20,7 @@ function ensureRedisSubscriber() {
     try {
       const event = JSON.parse(raw);
       for (const listener of listeners) {
-        listener(event);
+        listener(event, raw);
       }
     } catch (err) {
       console.error('[eventBus] failed to parse pubsub message:', err);
@@ -67,7 +67,7 @@ export async function publishMatchEvent(matchId, event) {
  */
 export async function touchActiveViewer(matchId) {
   try {
-    await redisCmd.set(`match:${matchId}:active_viewer`, '1', 'EX', 20);
+    await redisCmd.set(`match:${matchId}:active_viewer`, '1', 'EX', 15);
   } catch {
     // Non-critical optimization
   }

@@ -48,13 +48,13 @@ export function attachWebSocketHub(server) {
     let lastSentSeq = sinceSeq ?? 0;
     const liveBuffer = [];
 
-    const safeSend = (payload) => {
+    const safeSend = (payload, raw = null) => {
       if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify(payload));
+        ws.send(raw ?? JSON.stringify(payload));
       }
     };
 
-    const handleLiveEvent = (event) => {
+    const handleLiveEvent = (event, raw = null) => {
       if (isReplaying) {
         liveBuffer.push(event);
         return;
@@ -63,7 +63,7 @@ export function attachWebSocketHub(server) {
         if (event.seq <= lastSentSeq) return;
         lastSentSeq = event.seq;
       }
-      safeSend(event);
+      safeSend(event, raw);
     };
 
     let unsubscribe = () => {};

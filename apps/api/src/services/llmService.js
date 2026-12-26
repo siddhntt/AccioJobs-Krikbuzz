@@ -10,6 +10,18 @@ const DEFAULT_GEMINI_MODELS = [
 const DEFAULT_GROQ_MODELS = [
   'openai/gpt-oss-20b',
   'qwen/qwen3.8-27b',
+  'allam-2-7b',
+];
+
+const MODERATION_GROQ_MODELS = [
+  'openai/gpt-oss-safeguard-20b',
+  'openai/gpt-oss-20b',
+];
+
+const COMMENTARY_GROQ_MODELS = [
+  'allam-2-7b',
+  'qwen/qwen3.8-27b',
+  'openai/gpt-oss-20b',
 ];
 
 const disabledModels = new Set(['gemini-2.5-flash-lite', 'llama-3.1-8b-instant']);
@@ -182,8 +194,10 @@ async function tryGeminiModels(systemPrompt, userPrompt, temperature) {
           continue;
         }
         if (res.status === 429 || res.status >= 500) {
-          modelCooldownUntil.set(`gemini:${model}`, Date.now() + 30_000);
-          console.warn(`[llm:gemini] model ${model} HTTP ${res.status}, cooling down 30s`);
+          const retryHeader = Number(res.headers.get('retry-after'));
+          const waitSec = Number.isFinite(retryHeader) && retryHeader > 0 ? Math.min(retryHeader, 300) : 30;
+          modelCooldownUntil.set(`gemini:${model}`, Date.now() + waitSec * 1000);
+          console.warn(`[llm:gemini] model ${model} HTTP ${res.status}, cooling down ${waitSec}s`);
           continue;
         }
         if (!res.ok) {
@@ -259,8 +273,10 @@ async function tryGroqModels(
           continue;
         }
         if (res.status === 429 || res.status >= 500) {
-          modelCooldownUntil.set(`groq:${model}`, Date.now() + 20_000);
-          console.warn(`[llm:groq] model ${model} HTTP ${res.status}, cooling down 20s`);
+          const retryHeader = Number(res.headers.get('retry-after'));
+          const waitSec = Number.isFinite(retryHeader) && retryHeader > 0 ? Math.min(retryHeader, 300) : 20;
+          modelCooldownUntil.set(`groq:${model}`, Date.now() + waitSec * 1000);
+          console.warn(`[llm:groq] model ${model} HTTP ${res.status}, cooling down ${waitSec}s`);
           continue;
         }
         if (!res.ok) {
@@ -379,13 +395,13 @@ export async function generateBallCommentary(ball) {
   };
 
   const systemPrompt =
-    'You are a crisp cricket commentator. Write ONE energetic sentence (max 22 words) describing ONLY the provided JSON ball event. Never invent players, speeds, shot locations, or numbers not in the JSON.';
+    'You are a crisp English cricket commentator. Write ONE energetic sentence (max 22 words) describing ONLY the provided JSON ball event (note: "over" is overs bowled like 2.5 overs, not innings). Never invent players, speeds, shot locations, or numbers not in the JSON.';
 
   const aiLine = await generateTextWithFallback(
     systemPrompt,
     JSON.stringify(ballFact),
     0.3,
-    ['qwen/qwen3.8-27b', 'openai/gpt-oss-20b'],
+    COMMENTARY_GROQ_MODELS,
   );
   if (!aiLine) return fallbackBallCommentary(ball);
   return aiLine.replace(/\s+/g, ' ').trim();
@@ -395,7 +411,7 @@ const ABUSIVE_PATTERN =
   /\b(fuck|fucking|shit|bitch|asshole|bastard|dick|cunt|slut|whore|idiot|moron|stupid|dumbass|retard|kill yourself|kys|hate you|chutiya|madarchod|behenchod|bhosdike|harami|kamina|gandu|randi)\b/i;
 
 const THREAT_PATTERN =
-  /\b(kill|murder|stab|shoot|bomb|blow up|attack|beat|smash|break|hurt|harm|hunt|slaughter|hang|burn|destroy|assault|choke|slit|rape|suicide)\s+(you|him|her|them|your|ur|u|everyone|all|people|fans|players|family|legs|face|head|house)\b|\b(i(?:'m| will| gonna|'ll| am going to)|we(?:'ll| will))\s+(find|get|hurt|kill|beat|attack|shoot|stab|destroy|break|end|ruin)\s+(you|ur|u|your|them|him|her)\b|\b(watch your back|watch yourself|wait outside|meet me outside|going to regret|you(?:'ll| will) regret|coming for you|make you pay|you(?:'re| are) dead|hope you die|go die|drop dead|find where you live|track you down)\b/i;
+  /\b(kill|murder|stab|shoot|bomb|blow up|attack|beat|smash|break|hurt|harm|hunt|slaughter|hang|burn|destroy|assault|choke|slit|rape|suicide)\s+(you|him|her|them|your|ur|u|everyone|all|people|fans|players|family|legs|face|head|house)\b|\b(i(?:'m| will| gonna|'ll| am going to)|we(?:'ll| will))\s+(find|get|hurt|kill|beat|attack|shoot|stab|destroy|break|end|ruin)\s+(you|ur|u|your|them|him|her)\b|\b(watch your back|watch yourself|wait outside|meet me outside|going to regret|you(?:'ll| will) regret|coming for you|make you pay|you(?:'re| are) dead|hope you die|go die|drop dead|find where you live|track you down|catch you after|leaves? .+ safely)\b/i;
 
 /**
  * M5: Moderates fan chat using a fast deterministic slur/threat check followed
@@ -422,6 +438,7 @@ export async function moderateChatMessage(text) {
     systemPrompt,
     `Message: ${JSON.stringify(text)}`,
     0,
+    MODERATION_GROQ_MODELS,
   );
 
   if (verdict && /\bBLOCK\b/i.test(verdict)) {

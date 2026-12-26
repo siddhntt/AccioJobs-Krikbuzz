@@ -5,7 +5,6 @@ import { pool } from '../db/pool.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { checkOverLock } from '../services/cricketMath.js';
 import { getRecentChatMessages, postChatMessage } from '../services/chatService.js';
-import { touchActiveViewer } from '../services/eventBus.js';
 import { answerMatchQuestion } from '../services/llmService.js';
 import {
   getBallsSince,
@@ -34,7 +33,6 @@ matchesRouter.get('/:id', async (req, res, next) => {
       res.status(404).json({ error: 'Match not found' });
       return;
     }
-    await touchActiveViewer(req.params.id);
     res.json({ match });
   } catch (err) {
     next(err);
@@ -49,7 +47,6 @@ matchesRouter.get('/:id/balls', async (req, res, next) => {
       return;
     }
 
-    await touchActiveViewer(req.params.id);
     const sinceRaw = req.query.since;
     if (sinceRaw !== undefined && sinceRaw !== '') {
       const since = Number(sinceRaw);
