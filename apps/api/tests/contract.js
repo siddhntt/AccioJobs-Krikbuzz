@@ -145,8 +145,32 @@ async function main() {
   console.log(`✓ WebSocket fan-out (${wsLatency}ms) & balls replay`);
 
   // 5. Predictions: allow future over, reject duplicate & started over
-  const currentMatch = (await request('/api/matches/demo')).body.match;
-  const highestStartedOver = Math.floor(currentMatch.scoreboard.legalBalls / 6) + 1;
+  let currentMatch = (await request('/api/matches/demo')).body.match;
+  if (
+    currentMatch.status === 'completed' ||
+    (currentMatch.innings === 2 &&
+      Math.ceil(Math.max(1, currentMatch.scoreboard.legalBalls) / 6) >=
+        currentMatch.oversLimit)
+  ) {
+    for (let i = 0; i < 8; i++) {
+      await request('/api/matches/demo/simulate', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({
+          runsBatter: 1,
+          extraType: 'none',
+          isWicket: false,
+        }),
+      });
+      currentMatch = (await request('/api/matches/demo')).body.match;
+      if (currentMatch.innings === 1 && currentMatch.status === 'live') break;
+    }
+  }
+
+  const highestStartedOver =
+    currentMatch.scoreboard.legalBalls === 0
+      ? 0
+      : Math.floor((currentMatch.scoreboard.legalBalls - 1) / 6) + 1;
   const openOver = currentMatch.oversLimit;
   const targetInnings =
     highestStartedOver >= currentMatch.oversLimit && currentMatch.innings === 1

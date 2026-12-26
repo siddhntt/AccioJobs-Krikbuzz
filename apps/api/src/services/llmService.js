@@ -10,7 +10,6 @@ const DEFAULT_GEMINI_MODELS = [
 const DEFAULT_GROQ_MODELS = [
   'openai/gpt-oss-20b',
   'qwen/qwen3.8-27b',
-  'allam-2-7b',
 ];
 
 const MODERATION_GROQ_MODELS = [
@@ -774,14 +773,14 @@ export async function answerMatchQuestion(matchId, question) {
   const systemPrompt = [
     'You are Krikbuzz AI, a strictly grounded cricket match analyst.',
     'RULES:',
-    '1. Answer ONLY using the exact facts and numbers in the MATCH_DATA JSON below.',
+    '1. Answer ONLY using the exact facts and numbers in the recorded match JSON below.',
     '2. NEVER invent, estimate, or extrapolate any number, player, weather, toss, career stat, or future outcome.',
-    '3. If the question asks about ANY player not present in MATCH_DATA (for example Sachin Tendulkar, MS Dhoni, etc.), or about weather, pitch, toss, umpires, career stats, or future outcomes, clearly refuse: "I cannot answer that from the stored match data." NEVER answer with the team score when asked about a player not in MATCH_DATA.',
-    '4. For questions about sixes, fours, wickets, batters, or bowlers in MATCH_DATA, sum or cite the exact counts from MATCH_DATA.',
-    '5. Keep answers concise (1 to 3 sentences) and cite exact figures from MATCH_DATA.',
+    '3. If the question asks about ANY player not present in the recorded match JSON (for example Sachin Tendulkar, MS Dhoni, etc.), or about weather, pitch, toss, umpires, career stats, or future outcomes, clearly refuse: "I cannot answer that from the stored match data." NEVER answer with the team score when asked about an unrecorded player.',
+    '4. For questions about sixes, fours, wickets, batters, or bowlers in the recorded match JSON, cite only the exact figures present.',
+    '5. Keep answers concise (1 to 3 sentences) in plain natural language.',
   ].join('\n');
 
-  const userPrompt = `MATCH_DATA:\n${JSON.stringify(stats)}\n\nQUESTION: ${question}`;
+  const userPrompt = `RECORDED_MATCH_STATS:\n${JSON.stringify(stats)}\n\nQUESTION: ${question}`;
   const aiAnswer = await generateTextWithFallback(systemPrompt, userPrompt, 0);
 
   if (!aiAnswer) {
