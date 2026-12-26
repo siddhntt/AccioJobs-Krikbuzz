@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
-    "test:unit": "vitest run tests/unit"
+    "test:unit": "vitest run tests/unit",
+    "test:contract": "node tests/contract.js",
+    "test:load": "node tests/load50.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

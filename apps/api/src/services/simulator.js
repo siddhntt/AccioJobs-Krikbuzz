@@ -109,8 +109,8 @@ export async function emitMatchDelivery(matchId, input, options = {}) {
     })();
   }
 
-  // M6a: Non-blocking AI commentary (gated behind active viewers to save free-tier quota)
-  if (!result.ball.commentary) {
+  // M6a: Non-blocking AI commentary (wire ball already carries deterministic fallback)
+  if (result.needsAiCommentary) {
     void (async () => {
       try {
         const active =
@@ -119,12 +119,14 @@ export async function emitMatchDelivery(matchId, input, options = {}) {
           ? await generateBallCommentary(result.ball)
           : fallbackBallCommentary(result.ball);
         await updateBallCommentary(matchId, result.ball.seq, commentary);
-        await publishMatchEvent(matchId, {
-          type: 'commentary',
-          matchId,
-          seq: result.ball.seq,
-          commentary,
-        });
+        if (commentary !== result.ball.commentary) {
+          await publishMatchEvent(matchId, {
+            type: 'commentary',
+            matchId,
+            seq: result.ball.seq,
+            commentary,
+          });
+        }
       } catch (err) {
         console.error('[simulator] commentary failed:', err);
       }

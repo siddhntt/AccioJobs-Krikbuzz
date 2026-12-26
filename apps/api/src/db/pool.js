@@ -2,9 +2,21 @@ import { Pool } from 'pg';
 import { Redis } from 'ioredis';
 import { env } from '../config/env.js';
 
+function resolvePgSsl(url) {
+  if (process.env.DATABASE_SSL === 'false') return undefined;
+  if (
+    process.env.DATABASE_SSL === 'true' ||
+    /sslmode=require|ssl=true|neon\.tech|supabase\.co|render\.com/i.test(url)
+  ) {
+    return { rejectUnauthorized: false };
+  }
+  return undefined;
+}
+
 export const pool = new Pool({
   connectionString: env.DATABASE_URL,
   max: 20,
+  ssl: resolvePgSsl(env.DATABASE_URL),
 });
 
 /**
@@ -12,9 +24,11 @@ export const pool = new Pool({
  * regular commands / publisher connections.
  */
 export function createRedisClient(label = 'default') {
+  const useTls = env.REDIS_URL.startsWith('rediss://');
   const client = new Redis(env.REDIS_URL, {
     maxRetriesPerRequest: 3,
     lazyConnect: false,
+    ...(useTls ? { tls: { rejectUnauthorized: false } } : {}),
   });
 
   client.on('error', (err) => {

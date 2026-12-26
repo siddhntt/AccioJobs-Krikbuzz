@@ -6,27 +6,47 @@ import { publishMatchEvent } from './eventBus.js';
 const RATE_LIMIT_MAX = 5;
 const RATE_LIMIT_WINDOW_MS = 10_000;
 
+const RATE_LIMIT_LUA = `
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window_start = tonumber(ARGV[2])
+local max_requests = tonumber(ARGV[3])
+local member = ARGV[4]
+local ttl_ms = tonumber(ARGV[5])
+
+redis.call('ZREMRANGEBYSCORE', key, '-inf', window_start)
+local count = redis.call('ZCARD', key)
+if count >= max_requests then
+  return {0, count}
+end
+
+redis.call('ZADD', key, now, member)
+redis.call('PEXPIRE', key, ttl_ms)
+return {1, count + 1}
+`;
+
 /**
- * Redis sorted-set sliding window rate limiter:
- * allows at most 5 messages per 10 seconds per user.
+ * Atomic Redis Lua sliding-window rate limiter:
+ * allows at most 5 messages per 10 seconds per user, safe against concurrent bursts.
  */
 export async function checkChatRateLimit(userId) {
   const key = `ratelimit:chat:${userId}`;
   const now = Date.now();
   const windowStart = now - RATE_LIMIT_WINDOW_MS;
-
-  await redisCmd.zremrangebyscore(key, 0, windowStart);
-  const count = await redisCmd.zcard(key);
-
-  if (count >= RATE_LIMIT_MAX) {
-    return { allowed: false, count };
-  }
-
   const member = `${now}:${crypto.randomUUID()}`;
-  await redisCmd.zadd(key, now, member);
-  await redisCmd.pexpire(key, RATE_LIMIT_WINDOW_MS + 1000);
 
-  return { allowed: true, count: count + 1 };
+  const [allowedInt, count] = await redisCmd.eval(
+    RATE_LIMIT_LUA,
+    1,
+    key,
+    now,
+    windowStart,
+    RATE_LIMIT_MAX,
+    member,
+    RATE_LIMIT_WINDOW_MS + 1000,
+  );
+
+  return { allowed: Number(allowedInt) === 1, count: Number(count) };
 }
 
 export async function getRecentChatMessages(matchId, limit = 50) {

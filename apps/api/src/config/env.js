@@ -31,6 +31,11 @@ const envSchema = z.object({
   GROQ_API_KEY: z.string().optional().default(''),
   GROQ_MODEL: z.string().default('llama-3.1-8b-instant'),
   LLM_TIMEOUT_MS: z.coerce.number().int().min(500).max(15000).default(4000),
+  SERVE_STATIC: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true'),
+  INSTANCE_ID: z.string().default(process.env.HOSTNAME || 'api-1'),
 });
 
 export const env = envSchema.parse(process.env);

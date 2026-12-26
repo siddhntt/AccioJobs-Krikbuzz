@@ -10,9 +10,10 @@ import {
   scorePrediction,
 } from './cricketMath.js';
 import { getTeamRoster } from './rosters.js';
+import { fallbackBallCommentary } from './llmService.js';
 
 export function mapBallRow(row) {
-  return {
+  const ball = {
     id: row.id,
     matchId: row.match_id,
     seq: row.seq,
@@ -40,6 +41,11 @@ export function mapBallRow(row) {
     commentary: row.commentary,
     createdAt: row.created_at.toISOString(),
   };
+
+  if (!ball.commentary) {
+    ball.commentary = fallbackBallCommentary(ball);
+  }
+  return ball;
 }
 
 function getTeamsForInnings(match, innings) {
@@ -386,6 +392,7 @@ export async function recordDelivery(matchId, input) {
 
     return {
       ball: mapBallRow(insertedRes.rows[0]),
+      needsAiCommentary: !insertedRes.rows[0].commentary,
       overScored,
       inningsEnded,
       cycleReset,

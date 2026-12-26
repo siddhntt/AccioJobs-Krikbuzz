@@ -3,11 +3,16 @@
   "version": "1.0.0",
   "private": true,
   "workspaces": [
-    "apps/api"
+    "apps/api",
+    "apps/web"
   ],
   "scripts": {
     "dev:api": "npm --workspace=apps/api run dev",
+    "dev:web": "npm --workspace=apps/web run dev",
+    "build": "npm --workspace=apps/web run build",
     "start": "npm --workspace=apps/api run start",
-    "test:unit": "npm --workspace=apps/api run test:unit"
+    "test:unit": "npm --workspace=apps/api run test:unit",
+    "test:contract": "npm --workspace=apps/api run test:contract",
+    "test:load": "npm --workspace=apps/api run test:load"
   }
 }
