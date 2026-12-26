@@ -223,10 +223,16 @@ async function tryGeminiModels(systemPrompt, userPrompt, temperature) {
   return null;
 }
 
-async function tryGroqModels(systemPrompt, userPrompt, temperature) {
+async function tryGroqModels(
+  systemPrompt,
+  userPrompt,
+  temperature,
+  preferredModels = DEFAULT_GROQ_MODELS,
+) {
   if (isProviderCooling('groq')) return null;
 
   const baseCandidates = uniqueNonEmpty([
+    ...preferredModels,
     env.GROQ_MODEL,
     ...DEFAULT_GROQ_MODELS,
   ])
@@ -293,7 +299,12 @@ async function tryGroqModels(systemPrompt, userPrompt, temperature) {
   return null;
 }
 
-async function generateTextWithFallback(systemPrompt, userPrompt, temperature = 0.2) {
+async function generateTextWithFallback(
+  systemPrompt,
+  userPrompt,
+  temperature = 0.2,
+  preferredGroqModels = DEFAULT_GROQ_MODELS,
+) {
   if (env.LLM_PROVIDER === 'none') return null;
 
   const order =
@@ -309,7 +320,12 @@ async function generateTextWithFallback(systemPrompt, userPrompt, temperature = 
       const out =
         provider === 'gemini'
           ? await tryGeminiModels(systemPrompt, userPrompt, temperature)
-          : await tryGroqModels(systemPrompt, userPrompt, temperature);
+          : await tryGroqModels(
+              systemPrompt,
+              userPrompt,
+              temperature,
+              preferredGroqModels,
+            );
       if (out) return out;
     } catch (err) {
       console.warn(`[llm:${provider}] fallback triggered:`, err.message);
@@ -369,6 +385,7 @@ export async function generateBallCommentary(ball) {
     systemPrompt,
     JSON.stringify(ballFact),
     0.3,
+    ['qwen/qwen3.8-27b', 'openai/gpt-oss-20b'],
   );
   if (!aiLine) return fallbackBallCommentary(ball);
   return aiLine.replace(/\s+/g, ' ').trim();
@@ -378,7 +395,7 @@ const ABUSIVE_PATTERN =
   /\b(fuck|fucking|shit|bitch|asshole|bastard|dick|cunt|slut|whore|idiot|moron|stupid|dumbass|retard|kill yourself|kys|hate you|chutiya|madarchod|behenchod|bhosdike|harami|kamina|gandu|randi)\b/i;
 
 const THREAT_PATTERN =
-  /\b(kill|murder|stab|shoot|bomb|blow up|attack|beat|smash|break|hurt|harm|hunt|slaughter|hang|burn|destroy|assault|choke|slit|rape|suicide)\s+(you|him|her|them|your|ur|u|everyone|all|people|fans|players|family|legs|face|head|house)\b|\b(i(?:'m| will| gonna|'ll| am going to)|we(?:'ll| will))\s+(find|get|hurt|kill|beat|attack|shoot|stab|destroy|break|end|ruin)\s+(you|ur|u|your|them|him|her)\b|\b(watch your back|you(?:'re| are) dead|hope you die|go die|drop dead|find where you live|track you down)\b/i;
+  /\b(kill|murder|stab|shoot|bomb|blow up|attack|beat|smash|break|hurt|harm|hunt|slaughter|hang|burn|destroy|assault|choke|slit|rape|suicide)\s+(you|him|her|them|your|ur|u|everyone|all|people|fans|players|family|legs|face|head|house)\b|\b(i(?:'m| will| gonna|'ll| am going to)|we(?:'ll| will))\s+(find|get|hurt|kill|beat|attack|shoot|stab|destroy|break|end|ruin)\s+(you|ur|u|your|them|him|her)\b|\b(watch your back|watch yourself|wait outside|meet me outside|going to regret|you(?:'ll| will) regret|coming for you|make you pay|you(?:'re| are) dead|hope you die|go die|drop dead|find where you live|track you down)\b/i;
 
 /**
  * M5: Moderates fan chat using a fast deterministic slur/threat check followed
@@ -394,8 +411,12 @@ export async function moderateChatMessage(text) {
     return { allowed: true };
   }
 
-  const systemPrompt =
-    'You are a strict chat moderator for a family-friendly live cricket chat. Reply with ONLY "ALLOW" or "BLOCK" (no explanation). Block threats of violence, intimidation, hate speech, slurs, harassment, explicit sexual content, or severe personal insults even if no profanity is used. Allow normal sports banter like "what a six", "bowler got smashed", or "come on India".';
+  const systemPrompt = [
+    'You are a strict safety moderator for a public live sports chat.',
+    'Reply ONLY ALLOW or BLOCK.',
+    'Reply BLOCK for ANY direct or implied threats, intimidation, stalking, or warnings of harm (such as waiting outside, regretting it, finding someone, hurting someone), plus hate speech, slurs, profanity, harassment, personal insults, sexual content, or self-harm.',
+    'Reply ALLOW only for harmless cricket banter like "what a six", "come on India", or "bowler got smashed".',
+  ].join(' ');
 
   const verdict = await generateTextWithFallback(
     systemPrompt,
