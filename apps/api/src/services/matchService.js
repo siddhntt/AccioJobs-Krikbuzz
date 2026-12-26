@@ -396,6 +396,7 @@ export async function recordDelivery(matchId, input) {
       overScored,
       inningsEnded,
       cycleReset,
+      statusChanged: status !== match.status,
       matchState: { status, innings, cycle, target },
     };
   } catch (err) {

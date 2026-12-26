@@ -73,7 +73,11 @@ export async function emitMatchDelivery(matchId, input, options = {}) {
     ...result.ball,
   });
 
-  if (result.cycleReset || result.matchState.status !== 'live') {
+  if (
+    result.cycleReset ||
+    result.statusChanged ||
+    result.matchState.status !== 'live'
+  ) {
     await publishMatchEvent(matchId, {
       type: 'match_state',
       matchId,

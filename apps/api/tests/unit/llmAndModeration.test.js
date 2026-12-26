@@ -153,6 +153,7 @@ describe('Day 3 & 5 AI & Moderation', () => {
     expect(deterministicAnswer('Who is bowling?', fakeStats)).toContain('Jasprit Bumrah');
     expect(deterministicAnswer('How many runs needed to win?', fakeStats)).toContain('33');
     expect(deterministicAnswer('What was the most expensive over?', fakeStats)).toContain('18');
+    expect(deterministicAnswer('Which over was the most expensive?', fakeStats)).toContain('18');
     expect(deterministicAnswer('How did the last wicket fall?', fakeStats)).toContain('Steve Smith');
     expect(deterministicAnswer('kitne run bane hain?', fakeStats)).toContain('AUS: 32/2');
     expect(deterministicAnswer('How many runs did Sachin Tendulkar score?', fakeStats)).toMatch(/cannot answer/i);

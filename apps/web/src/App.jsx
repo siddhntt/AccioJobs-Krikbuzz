@@ -185,6 +185,7 @@ export default function App() {
 
         return {
           ...prev,
+          status: 'live',
           cycle: ball.cycle,
           innings: ball.innings,
           lastSeq: ball.seq,

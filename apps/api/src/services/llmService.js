@@ -178,8 +178,9 @@ async function tryGeminiModels(
   userPrompt,
   temperature,
   preferredModels = GENERAL_GEMINI_MODELS,
+  ignoreProviderCooldown = false,
 ) {
-  if (isProviderCooling('gemini')) return null;
+  if (!ignoreProviderCooldown && isProviderCooling('gemini')) return null;
 
   const baseCandidates = uniqueNonEmpty([
     ...preferredModels,
@@ -219,7 +220,7 @@ async function tryGeminiModels(
           const waitSec =
             Number.isFinite(retryHeader) && retryHeader > 0
               ? Math.min(retryHeader, 60)
-              : 15;
+              : 8;
           modelCooldownUntil.set(`gemini:${model}`, Date.now() + waitSec * 1000);
           console.warn(
             `[llm:gemini] model ${model} HTTP ${res.status}, cooling down ${waitSec}s`,
@@ -273,8 +274,9 @@ async function tryGroqModels(
   userPrompt,
   temperature,
   preferredModels = ASK_GROQ_MODELS,
+  ignoreProviderCooldown = false,
 ) {
-  if (isProviderCooling('groq')) return null;
+  if (!ignoreProviderCooldown && isProviderCooling('groq')) return null;
 
   const baseCandidates = uniqueNonEmpty([
     ...preferredModels,
@@ -381,12 +383,14 @@ async function generateTextWithFallback(
               userPrompt,
               temperature,
               options.geminiModels ?? GENERAL_GEMINI_MODELS,
+              Boolean(options.ignoreProviderCooldown),
             )
           : await tryGroqModels(
               systemPrompt,
               userPrompt,
               temperature,
               options.groqModels ?? ASK_GROQ_MODELS,
+              Boolean(options.ignoreProviderCooldown),
             );
       if (out) return out;
     } catch (err) {
@@ -444,22 +448,25 @@ export async function generateBallCommentary(ball) {
   const systemPrompt =
     'You are a crisp English cricket commentator. Write ONE energetic sentence (max 22 words) describing ONLY the provided JSON ball event (note: "over" is overs bowled like 2.5 overs, not innings). Never invent players, speeds, shot locations, or numbers not in the JSON.';
 
+  // Rotate across 3 independent free-tier buckets (~7-8 RPM each) to avoid 15-RPM caps
+  const slot = commentaryTurn++ % 3;
   const geminiOrder =
-    commentaryTurn++ % 2 === 0
-      ? COMMENTARY_GEMINI_MODELS
-      : [
+    slot === 1
+      ? [
           'gemini-3-flash-preview',
           'gemini-3.1-flash-lite',
           'gemini-3.1-flash-lite-preview',
           'gemini-3.5-flash',
-        ];
+        ]
+      : COMMENTARY_GEMINI_MODELS;
+  const providerOrder = slot === 2 ? ['groq', 'gemini'] : ['gemini', 'groq'];
 
   const aiLine = await generateTextWithFallback(
     systemPrompt,
     JSON.stringify(ballFact),
     0.3,
     {
-      providerOrder: ['gemini', 'groq'],
+      providerOrder,
       geminiModels: geminiOrder,
       groqModels: COMMENTARY_GROQ_MODELS,
     },
@@ -862,8 +869,12 @@ export function deterministicAnswer(question, stats) {
     return `The last wicket was ${lw.batsman} (${lw.wicketType}) bowled by ${lw.bowler} at ${lw.battingTeam} ${lw.score} in ${lw.over} overs (innings ${lw.innings}).`;
   }
 
-  // Most expensive over
-  if (/\b(expensive over|costliest over|highest scoring over|biggest over|most runs in an over)\b/.test(q)) {
+  // Most expensive over (handles any phrasing: "most expensive over", "which over was the most expensive?")
+  if (
+    (/\b(expensive|costliest|highest scoring|biggest)\b/.test(q) &&
+      /\bover\b/.test(q)) ||
+    /\bmost runs in an over\b/.test(q)
+  ) {
     if (!stats.mostExpensiveOver) {
       return 'No overs have been bowled yet in the current match cycle.';
     }
@@ -1033,6 +1044,7 @@ export async function answerMatchQuestion(matchId, question) {
     providerOrder: ['groq', 'gemini'],
     groqModels: ASK_GROQ_MODELS,
     geminiModels: GENERAL_GEMINI_MODELS,
+    ignoreProviderCooldown: true,
   });
 
   if (!aiAnswer) {
@@ -1073,6 +1085,7 @@ export async function generateInningsSummary(matchId, cycle, innings) {
       providerOrder: ['gemini', 'groq'],
       geminiModels: COMMENTARY_GEMINI_MODELS,
       groqModels: ASK_GROQ_MODELS,
+      ignoreProviderCooldown: true,
     },
   );
   if (!raw) return fallbackHighlights;
