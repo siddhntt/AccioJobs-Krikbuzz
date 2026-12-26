@@ -60,6 +60,8 @@ export function generateRandomDelivery() {
   return { runsBatter: 6, extraType: 'none', extras: 0, isWicket: false };
 }
 
+let commentaryInFlight = false;
+
 /**
  * Persists a delivery, publishes it immediately over Redis/WebSockets (< 1s),
  * and generates AI commentary & innings summaries asynchronously (never blocking the ball).
@@ -113,8 +115,9 @@ export async function emitMatchDelivery(matchId, input, options = {}) {
     })();
   }
 
-  // M6a: Non-blocking AI commentary (wire ball already carries deterministic fallback)
-  if (result.needsAiCommentary) {
+  // M6a: Non-blocking AI commentary (serialized so overlapping fetches never saturate event loop)
+  if (result.needsAiCommentary && !commentaryInFlight) {
+    commentaryInFlight = true;
     void (async () => {
       try {
         const active =
@@ -133,6 +136,8 @@ export async function emitMatchDelivery(matchId, input, options = {}) {
         }
       } catch (err) {
         console.error('[simulator] commentary failed:', err);
+      } finally {
+        commentaryInFlight = false;
       }
     })();
   }

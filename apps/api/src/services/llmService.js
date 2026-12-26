@@ -5,8 +5,6 @@ import { calculateRunRate, formatOvers } from './cricketMath.js';
 const COMMENTARY_GEMINI_MODELS = [
   'gemini-3.1-flash-lite',
   'gemini-3-flash-preview',
-  'gemini-3.1-flash-lite-preview',
-  'gemini-3.5-flash',
 ];
 
 const GENERAL_GEMINI_MODELS = [
@@ -177,16 +175,14 @@ async function tryGeminiModels(
   systemPrompt,
   userPrompt,
   temperature,
-  preferredModels = GENERAL_GEMINI_MODELS,
+  preferredModels = null,
   ignoreProviderCooldown = false,
 ) {
   if (!ignoreProviderCooldown && isProviderCooling('gemini')) return null;
 
-  const baseCandidates = uniqueNonEmpty([
-    ...preferredModels,
-    env.GEMINI_MODEL,
-    ...GENERAL_GEMINI_MODELS,
-  ])
+  const baseCandidates = uniqueNonEmpty(
+    preferredModels ?? [env.GEMINI_MODEL, ...GENERAL_GEMINI_MODELS],
+  )
     .filter((m) => isModelUsable('gemini', m))
     .slice(0, 4);
 
@@ -219,8 +215,8 @@ async function tryGeminiModels(
           const retryHeader = Number(res.headers.get('retry-after'));
           const waitSec =
             Number.isFinite(retryHeader) && retryHeader > 0
-              ? Math.min(retryHeader, 60)
-              : 8;
+              ? Math.min(retryHeader, 120)
+              : 45;
           modelCooldownUntil.set(`gemini:${model}`, Date.now() + waitSec * 1000);
           console.warn(
             `[llm:gemini] model ${model} HTTP ${res.status}, cooling down ${waitSec}s`,
@@ -265,7 +261,7 @@ async function tryGeminiModels(
     }
   }
 
-  providerCooldownUntil.set('gemini', Date.now() + 4_000);
+  providerCooldownUntil.set('gemini', Date.now() + 30_000);
   return null;
 }
 
@@ -273,16 +269,14 @@ async function tryGroqModels(
   systemPrompt,
   userPrompt,
   temperature,
-  preferredModels = ASK_GROQ_MODELS,
+  preferredModels = null,
   ignoreProviderCooldown = false,
 ) {
   if (!ignoreProviderCooldown && isProviderCooling('groq')) return null;
 
-  const baseCandidates = uniqueNonEmpty([
-    ...preferredModels,
-    env.GROQ_MODEL,
-    ...ASK_GROQ_MODELS,
-  ])
+  const baseCandidates = uniqueNonEmpty(
+    preferredModels ?? [env.GROQ_MODEL, ...ASK_GROQ_MODELS],
+  )
     .filter((m) => isModelUsable('groq', m))
     .slice(0, 3);
 
@@ -448,16 +442,10 @@ export async function generateBallCommentary(ball) {
   const systemPrompt =
     'You are a crisp English cricket commentator. Write ONE energetic sentence (max 22 words) describing ONLY the provided JSON ball event (note: "over" is overs bowled like 2.5 overs, not innings). Never invent players, speeds, shot locations, or numbers not in the JSON.';
 
-  // Rotate across 3 independent free-tier buckets (~7-8 RPM each) to avoid 15-RPM caps
   const slot = commentaryTurn++ % 3;
   const geminiOrder =
     slot === 1
-      ? [
-          'gemini-3-flash-preview',
-          'gemini-3.1-flash-lite',
-          'gemini-3.1-flash-lite-preview',
-          'gemini-3.5-flash',
-        ]
+      ? ['gemini-3-flash-preview', 'gemini-3.1-flash-lite']
       : COMMENTARY_GEMINI_MODELS;
   const providerOrder = slot === 2 ? ['groq', 'gemini'] : ['gemini', 'groq'];
 

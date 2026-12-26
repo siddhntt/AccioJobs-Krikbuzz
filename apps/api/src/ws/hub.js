@@ -8,7 +8,18 @@ import { subscribeMatchEvents, touchActiveViewer } from '../services/eventBus.js
 export function attachWebSocketHub(server) {
   const wss = new WebSocketServer({ server, path: '/ws' });
 
+  let lastViewerTouchAt = 0;
+  const markViewerActive = (matchId) => {
+    const now = Date.now();
+    if (now - lastViewerTouchAt < 5_000) return;
+    lastViewerTouchAt = now;
+    void touchActiveViewer(matchId);
+  };
+
   const heartbeat = setInterval(() => {
+    if (wss.clients.size > 0) {
+      markViewerActive('demo');
+    }
     for (const client of wss.clients) {
       if (client.isAlive === false) {
         client.terminate();
@@ -23,11 +34,20 @@ export function attachWebSocketHub(server) {
     }
   }, 40_000);
 
+  const viewerKeepalive = setInterval(() => {
+    if (wss.clients.size > 0) {
+      markViewerActive('demo');
+    }
+  }, 10_000);
+
   wss.on('close', () => {
     clearInterval(heartbeat);
+    clearInterval(viewerKeepalive);
   });
 
   wss.on('connection', async (ws, req) => {
+    req.socket?.setNoDelay?.(true);
+    req.socket?.setKeepAlive?.(true, 15_000);
     ws.isAlive = true;
     ws.on('pong', () => {
       ws.isAlive = true;
@@ -75,15 +95,10 @@ export function attachWebSocketHub(server) {
     };
 
     let unsubscribe = () => {};
-    let viewerRefresh = null;
 
     try {
       unsubscribe = await subscribeMatchEvents(matchId, handleLiveEvent);
-      void touchActiveViewer(matchId);
-
-      viewerRefresh = setInterval(() => {
-        void touchActiveViewer(matchId);
-      }, 10_000);
+      markViewerActive(matchId);
 
       if (sinceSeq !== null) {
         const missed = await getBallsSince(matchId, sinceSeq);
@@ -107,14 +122,12 @@ export function attachWebSocketHub(server) {
     } catch (err) {
       console.error('[ws] connection setup error:', err);
       unsubscribe();
-      if (viewerRefresh) clearInterval(viewerRefresh);
       ws.close(1011, 'Server error during stream setup');
       return;
     }
 
     ws.on('close', () => {
       unsubscribe();
-      if (viewerRefresh) clearInterval(viewerRefresh);
     });
   });
 

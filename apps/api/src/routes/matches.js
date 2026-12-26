@@ -298,8 +298,10 @@ matchesRouter.post(
         return;
       }
 
-      const match = await getMatchById(req.params.id);
-      if (!match) {
+      const exists = await pool.query('SELECT id FROM matches WHERE id = $1', [
+        req.params.id,
+      ]);
+      if (exists.rowCount === 0) {
         res.status(404).json({ error: 'Match not found' });
         return;
       }
