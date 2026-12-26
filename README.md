@@ -2,44 +2,82 @@
 
 Real-time cricket match centre built with Express, native WebSockets (`ws`), PostgreSQL, Redis Pub/Sub, React, Tailwind CSS, Three.js (`@react-three/fiber`), and grounded Gemini/Groq AI.
 
-## Features
+- **Live Deployment:** https://krikbuzz-live-6nuf.onrender.com
+- **Architecture & Trade-offs:** See [ARCHITECTURE.md](./ARCHITECTURE.md)
 
-- **Auth & Roles (M1):** Email/password signup and login with bcrypt + JWT. Public signup enforces `fan`; `/api/matches/:id/simulate` requires `admin` (`403` for fans).
-- **Live Match Feed & Simulator (M2):** Transactional PostgreSQL sequence numbers (`seq`) with `SELECT ... FOR UPDATE`, legal-ball overs calculation, extras (`wide`, `noball`, `bye`, `legbye`), and an always-live forever-looping `demo` match.
-- **Realtime WebSocket Hub + Replay (M3):** `/ws?matchId=<id>&since=<seq>` subscribes to Redis Pub/Sub *before* querying missed rows from PostgreSQL so reconnecting fans never drop or duplicate balls.
-- **Over Predictions & Leaderboard (M4):** Predict `0-5`, `6-10`, or `11+` before an over starts. Locks once the over starts (`409`), prevents double predictions via DB unique constraint, scores `10` (exact) / `3` (adjacent) / `0` (miss) when the over finishes, and broadcasts leaderboard updates.
-- **Fan Chat (M5):** Real-time per-match chat with an atomic Redis Lua sliding-window rate limit (5 messages per 10 seconds -> `429`) and fast + AI moderation blocking abuse (`422`).
-- **Grounded AI (M6):** Asynchronous non-blocking ball commentary (with instant deterministic fallback so wire balls are never empty) and grounded `"Ask the match"` stats Q&A that refuses out-of-scope questions without hallucinating numbers.
-- **Scaling & Bonus (G1, G2, PWA, 3D, Voice):**
-  - **G1:** 2-instance horizontal scaling (`api-1` + `api-2` behind `nginx`) synchronized via Redis Pub/Sub.
-  - **G2:** 3-highlight AI innings summary when each innings ends.
-  - **3D Innings Skyline:** Interactive Three.js over-by-over tower visualization with WebGL fallback, reduced-motion support, drag orbit, and keyboard controls.
-  - **PWA & Voice:** Offline scorecard caching, service worker, wicket browser notifications, and browser speech recognition for `"Ask the match"`.
+## Test Logins
 
-## Local Development
+- **Admin (seeded automatically on startup):**
+  - Email: `admin@krikbuzz.live`
+  - Password: `AdminPassword123!`
+- **Fan account:** Sign up via the **Sign in -> Sign up** modal (or `POST /api/auth/signup`). Public signup always enforces `role: "fan"` on the server.
 
-```bash
-cp .env.example .env
-docker compose up -d postgres redis
-npm install
-npm run dev:api
-npm run dev:web
-```
+## Feature Status
 
-- Web UI: http://localhost:5173
-- API + WS: http://localhost:4000
+| Requirement | Status | Implementation |
+| --- | --- | --- |
+| M1 Auth & Roles | Done | `bcryptjs`, JWT bearer auth, server-enforced `fan` on signup, `requireRole('admin')` (`403`) on `/simulate` |
+| M2 Live Feed & Scorecard | Done | Transactional `seq` (`SELECT ... FOR UPDATE`), legal-ball overs, wides/noballs/byes/legbyes, looping `demo` simulator |
+| M3 Realtime & Replay | Done | Native `ws` `/ws?matchId=demo&since=<seq>`, `<1s` live fan-out, subscribe-before-query replay |
+| M4 Predictions & Leaderboard | Done | `0-5`, `6-10`, `11+` over buckets, lock check (`409`), DB unique guard, `10/3/0` scoring, live leaderboard |
+| M5 Fan Chat | Done | Real-time broadcast, atomic Redis Lua sliding window (5 msgs / 10s -> `429`), fast + LLM moderation (`422`) |
+| M6 AI Commentary & Q&A | Done | Non-blocking AI commentary with instant fallback; grounded SQL-backed `"Ask the match"` with out-of-scope refusal |
+| M7 Product Quality | Done | Mobile-first responsive layout, team-colored score band, loading/empty/error states, accessible `<dialog>` & keyboard tabs |
+| G1 2-Instance WS Scaling | Done | `api-1` + `api-2` behind `nginx` synchronized via Redis Pub/Sub (`docker compose --profile scale up --build`) |
+| G2 AI Innings Summary | Done | 3 grounded highlights generated and broadcast when innings 1 or 2 concludes |
+| Bonus: Wicket Alerts | Done | Browser Notification permission toggle for live wicket alerts |
+| Bonus: Offline PWA | Done | `manifest.webmanifest`, `sw.js` service worker, and `localStorage` offline scorecard cache |
+| Bonus: Voice Q&A | Done | Browser Web Speech API microphone input in top bar and Ask tab |
+| Bonus: 3D Innings Skyline | Done | Lazy-loaded Three.js (`@react-three/fiber`) over-by-over 3D towers with WebGL & reduced-motion support |
+
+## Required API & WebSocket Contract
+
+- `GET /api/health` -> `{ "status": "ok" }`
+- `POST /api/auth/signup` `{ email, password, name }` -> `{ "token", "user" }`
+- `POST /api/auth/login` `{ email, password }` -> `{ "token", "user" }`
+- `GET /api/matches` -> `{ "matches": [...] }`
+- `GET /api/matches/:id/balls?since=<seq>` -> `{ "balls": [...] }`
+- `WS /ws?matchId=<id>&since=<seq>` -> JSON `{ "type": "ball", "seq": <int>, ... }`
+- `POST /api/matches/:id/predictions` `{ innings, over, bucket }`
+- `GET /api/matches/:id/leaderboard` -> `{ "leaderboard": [...] }`
+- `POST /api/matches/:id/chat` `{ text }` -> `201` / `422` (abuse) / `429` (rate limit)
+- `POST /api/matches/:id/ask` `{ question }` -> `{ "answer": "..." }`
+- `POST /api/matches/:id/simulate` (Admin only) -> `201` / `403`
+
+## Local Setup
+
+1. Copy `.env.example` to `.env` and add `GEMINI_API_KEY` (and optionally `GROQ_API_KEY`):
+   ```bash
+   cp .env.example .env
+   ```
+2. Start PostgreSQL and Redis:
+   ```bash
+   docker compose up -d postgres redis
+   ```
+3. Install dependencies and start API + web dev servers:
+   ```bash
+   npm install
+   npm run dev:api
+   npm run dev:web
+   ```
+- Web client: http://localhost:5173
+- API + WebSocket: http://localhost:4000
 
 ## Running Tests
 
-Unit tests (no Docker needed):
-
+Unit tests (cricket math, fallback commentary, moderation, grounded deterministic Q&A):
 ```bash
 npm run test:unit
 ```
 
-Contract & 50-client WebSocket load tests (with Postgres, Redis, and API running):
-
+Contract & 50-client WebSocket load tests (against local server or live Render URL):
 ```bash
+# Local
+npm run test:contract
+npm run test:load
+
+# Live Render deployment (PowerShell)
+$env:API_URL = "https://krikbuzz-live-6nuf.onrender.com"
 npm run test:contract
 npm run test:load
 ```
@@ -49,5 +87,12 @@ npm run test:load
 ```bash
 docker compose --profile scale up --build
 ```
+Nginx listens on `http://localhost:8080`, serving the built React SPA and load-balancing HTTP + `/ws` across `api-1` (`ENABLE_SIMULATOR=true`) and `api-2` (`ENABLE_SIMULATOR=false`) synchronized over Redis Pub/Sub.
 
-Nginx serves the built app and load-balances HTTP + `/ws` across `api-1` and `api-2` on http://localhost:8080, while `api-1` runs the demo simulator and broadcasts every event across Redis Pub/Sub to clients connected to `api-2`.
+## AI Usage Log
+
+- **Development assistance:** Used AI coding assistance across the 5-day build for database schema design, Express/WebSocket hub scaffolding, React + Three.js UI implementation, Render deployment config, and test suite generation. Every file, endpoint, and test assertion was reviewed and verified live against local Docker and the Render deployment.
+- **Runtime AI inside the app (`apps/api/src/services/llmService.js`):**
+  - Primary model: Gemini (`gemini-2.5-flash-lite` with `/models` fallback discovery), automatic failover to Groq (`llama-3.1-8b-instant`).
+  - Used for asynchronous single-line ball commentary (`M6a`), grounded match Q&A (`M6b`), family-friendly chat moderation (`M5`), and 3-bullet innings highlights (`G2`).
+  - All stats queries compute verified totals in SQL/JS first and enforce zero hallucination via strict prompt rules and deterministic fallbacks.
