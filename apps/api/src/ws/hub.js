@@ -15,9 +15,13 @@ export function attachWebSocketHub(server) {
         continue;
       }
       client.isAlive = false;
-      client.ping();
+      try {
+        client.ping();
+      } catch {
+        // Ignore closed socket
+      }
     }
-  }, 25_000);
+  }, 40_000);
 
   wss.on('close', () => {
     clearInterval(heartbeat);
@@ -50,7 +54,11 @@ export function attachWebSocketHub(server) {
 
     const safeSend = (payload, raw = null) => {
       if (ws.readyState === WebSocket.OPEN) {
-        ws.send(raw ?? JSON.stringify(payload));
+        try {
+          ws.send(raw ?? JSON.stringify(payload));
+        } catch {
+          // Socket closed mid-write
+        }
       }
     };
 
@@ -71,7 +79,7 @@ export function attachWebSocketHub(server) {
 
     try {
       unsubscribe = await subscribeMatchEvents(matchId, handleLiveEvent);
-      await touchActiveViewer(matchId);
+      void touchActiveViewer(matchId);
 
       viewerRefresh = setInterval(() => {
         void touchActiveViewer(matchId);

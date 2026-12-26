@@ -1,7 +1,7 @@
 import { redisCmd, redisPub, redisSub } from '../db/pool.js';
 
 const localListeners = new Map();
-const subscribedChannels = new Set();
+const subscribePromises = new Map();
 let subscriberInitialized = false;
 
 function channelFor(matchId) {
@@ -30,7 +30,7 @@ function ensureRedisSubscriber() {
 
 /**
  * Subscribe an in-process listener to a match's Redis Pub/Sub channel.
- * Returns an unsubscribe callback.
+ * Awaits the shared Redis SUBSCRIBE promise so concurrent WS clients never miss early balls.
  */
 export async function subscribeMatchEvents(matchId, listener) {
   ensureRedisSubscriber();
@@ -43,10 +43,15 @@ export async function subscribeMatchEvents(matchId, listener) {
   set.add(listener);
 
   const channel = channelFor(matchId);
-  if (!subscribedChannels.has(channel)) {
-    subscribedChannels.add(channel);
-    await redisSub.subscribe(channel);
+  let subPromise = subscribePromises.get(channel);
+  if (!subPromise) {
+    subPromise = redisSub.subscribe(channel).catch((err) => {
+      subscribePromises.delete(channel);
+      throw err;
+    });
+    subscribePromises.set(channel, subPromise);
   }
+  await subPromise;
 
   return () => {
     const current = localListeners.get(matchId);

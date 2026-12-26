@@ -140,14 +140,27 @@ export async function getMatchById(matchId) {
   };
 }
 
+const inflightSinceQueries = new Map();
+
 export async function getBallsSince(matchId, sinceSeq) {
-  const res = await pool.query(
-    `SELECT * FROM balls
-     WHERE match_id = $1 AND seq > $2
-     ORDER BY seq ASC`,
-    [matchId, sinceSeq],
-  );
-  return res.rows.map(mapBallRow);
+  const cacheKey = `${matchId}:${sinceSeq}`;
+  const existing = inflightSinceQueries.get(cacheKey);
+  if (existing) return existing;
+
+  const promise = pool
+    .query(
+      `SELECT * FROM balls
+       WHERE match_id = $1 AND seq > $2
+       ORDER BY seq ASC`,
+      [matchId, sinceSeq],
+    )
+    .then((res) => res.rows.map(mapBallRow))
+    .finally(() => {
+      inflightSinceQueries.delete(cacheKey);
+    });
+
+  inflightSinceQueries.set(cacheKey, promise);
+  return promise;
 }
 
 export async function getRecentCycleBalls(matchId, limit = 60) {

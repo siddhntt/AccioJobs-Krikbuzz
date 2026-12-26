@@ -191,7 +191,7 @@ async function tryGeminiModels(
     .slice(0, 4);
 
   const perAttemptMs = env.GROQ_API_KEY
-    ? Math.min(env.LLM_TIMEOUT_MS, 6000)
+    ? Math.min(env.LLM_TIMEOUT_MS, 4800)
     : env.LLM_TIMEOUT_MS;
 
   const tryList = async (models) => {

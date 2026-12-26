@@ -94,12 +94,49 @@ export default function App() {
           api.getChat(matchId),
         ]);
         if (!active) return;
-        setMatch(matchRes.match);
+        const latestFetchedBall =
+          ballsRes.balls.length > 0
+            ? ballsRes.balls[ballsRes.balls.length - 1]
+            : null;
+        let syncedMatch = matchRes.match;
+        if (
+          latestFetchedBall &&
+          latestFetchedBall.seq > (syncedMatch.lastSeq ?? 0) &&
+          latestFetchedBall.cycle === syncedMatch.cycle
+        ) {
+          const maxBalls = (syncedMatch.oversLimit ?? 5) * 6;
+          const remaining = Math.max(0, maxBalls - latestFetchedBall.legalBalls);
+          const needed =
+            latestFetchedBall.innings === 2 && syncedMatch.target != null
+              ? Math.max(0, syncedMatch.target - latestFetchedBall.totalRuns)
+              : null;
+          syncedMatch = {
+            ...syncedMatch,
+            innings: latestFetchedBall.innings,
+            lastSeq: latestFetchedBall.seq,
+            scoreboard: {
+              ...syncedMatch.scoreboard,
+              battingTeam: latestFetchedBall.battingTeam,
+              bowlingTeam: latestFetchedBall.bowlingTeam,
+              runs: latestFetchedBall.totalRuns,
+              wickets: latestFetchedBall.totalWickets,
+              legalBalls: latestFetchedBall.legalBalls,
+              overs: latestFetchedBall.overs,
+              runRate: latestFetchedBall.runRate,
+              requiredRunRate:
+                needed !== null && needed > 0 && remaining > 0
+                  ? Number(((needed * 6) / remaining).toFixed(2))
+                  : null,
+            },
+          };
+        }
+
+        setMatch(syncedMatch);
         setBalls(ballsRes.balls);
         setLeaderboard(lbRes.leaderboard);
         setChatMessages(chatRes.messages);
         saveMatchCache(matchId, {
-          match: matchRes.match,
+          match: syncedMatch,
           balls: ballsRes.balls,
         });
         await refreshAuthedData();
